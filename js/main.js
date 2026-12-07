@@ -1,4 +1,4 @@
-import { state, resetState } from './state.js';
+import { state, resetState } from './state.js?v=3';
 import {
   getLegalMoves,
   makeMove,
@@ -6,8 +6,8 @@ import {
   isInCheck,
   findKing,
   squareName,
-} from './chessRules.js';
-import { OnlineGame } from './network.js';
+} from './chessRules.js?v=3';
+import { OnlineGame } from './network.js?v=3';
 
 const boardEl = document.getElementById('board');
 const boardOverlayEl = document.getElementById('board-overlay');
