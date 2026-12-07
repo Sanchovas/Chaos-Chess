@@ -40,7 +40,14 @@
 
       <aside class="sidebar">
         <section class="panel">
-          <h2>История ходов</h2>
+          <div class="panel-head">
+            <h2>История ходов</h2>
+            <div class="history-nav">
+              <button id="history-prev" class="history-btn" type="button" aria-label="Предыдущий ход" title="Предыдущий ход (←)">‹</button>
+              <span id="history-position" class="history-position">Текущая</span>
+              <button id="history-next" class="history-btn" type="button" aria-label="Следующий ход" title="Следующий ход (→)">›</button>
+            </div>
+          </div>
           <div id="move-list" class="move-list"></div>
         </section>
 

@@ -790,3 +790,125 @@ body {
 #invite-box > .btn {
   width: 100%;
 }
+
+/* ---------- Просмотр истории ходов ---------- */
+
+#lobby-step-choose {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lobby-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lobby-step > .btn {
+  width: 100%;
+}
+
+#invite-box,
+#join-answer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#invite-box .field-label,
+#join-answer-box .field-label {
+  margin-top: 4px;
+}
+
+.lobby-back {
+  margin-top: 2px;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.panel-head h2 {
+  margin: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.history-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.history-btn {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid #3d3d55;
+  background: var(--bg-soft-2);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.history-btn:hover:not(:disabled) {
+  background: #393952;
+  border-color: #4c4c68;
+}
+
+.history-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.history-position {
+  min-width: 48px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.move-item {
+  padding: 1px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.move-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.move-item.active {
+  background: rgba(246, 196, 69, 0.18);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.status.review {
+  color: #9ec5ff;
+  border-color: #33507a;
+  background: #1e2a3d;
+}
+
+.board.reviewing .cell {
+  cursor: default;
+}
+
+.board.reviewing {
+  box-shadow: inset 0 0 0 2px rgba(158, 197, 255, 0.35);
+}

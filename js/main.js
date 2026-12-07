@@ -17,6 +17,9 @@ const statusEl = document.getElementById('status');
 const netBadgeEl = document.getElementById('net-badge');
 const friendBtn = document.getElementById('friend-btn');
 const moveListEl = document.getElementById('move-list');
+const historyPrevBtn = document.getElementById('history-prev');
+const historyNextBtn = document.getElementById('history-next');
+const historyPositionEl = document.getElementById('history-position');
 const capturedWEl = document.getElementById('captured-w');
 const capturedBEl = document.getElementById('captured-b');
 const undoBtn = document.getElementById('undo');
@@ -74,6 +77,7 @@ let connectionLost = false;
 let pendingPromotion = null; // { from, to }
 let toastTimer = null;
 let leaveSent = false;
+let reviewPly = null; // null — текущая позиция; иначе номер полухода для просмотра
 
 function isGameOver() {
   return state.status !== 'playing';
@@ -85,6 +89,16 @@ function sideName(color) {
 
 function isMyTurn() {
   return !onlineReady || state.turn === onlineColor;
+}
+
+function isReviewing() {
+  return reviewPly !== null;
+}
+
+/** Позиция для отрисовки: текущая или снимок из истории. */
+function getViewState() {
+  if (reviewPly === null) return state;
+  return state.history[reviewPly] || state;
 }
 
 // ---------- Тексты статуса ----------
@@ -114,6 +128,11 @@ function resultText() {
 function statusText() {
   if (connectionLost) return 'Соперник отключился';
   if (pendingUndo === 'sent') return 'Ожидание отмены хода…';
+  if (isReviewing()) {
+    return reviewPly === 0
+      ? 'Просмотр: начальная позиция'
+      : `Просмотр: ход ${reviewPly} из ${state.moveLog.length}`;
+  }
   if (isGameOver()) return resultText();
 
   const check = isInCheck(state.board, state.turn) ? ' · шах!' : '';
@@ -133,36 +152,46 @@ function render() {
   renderHeader();
   renderMoveList();
   renderCaptured();
+  renderHistoryNav();
   renderOverlay();
   renderControls();
 }
 
 function renderBoard() {
-  const selectedMoves = state.selected ? getLegalMoves(state, state.selected) : [];
+  const view = getViewState();
+  const interactive = !isReviewing();
+  const selectedMoves =
+    interactive && state.selected ? getLegalMoves(state, state.selected) : [];
   const moveIndex = new Map(selectedMoves.map((move) => [`${move.r},${move.c}`, move]));
-  const checkedKing = isInCheck(state.board, state.turn)
-    ? findKing(state.board, state.turn)
+  const checkedKing = isInCheck(view.board, view.turn)
+    ? findKing(view.board, view.turn)
     : null;
 
+  boardEl.classList.toggle('reviewing', !interactive);
   boardEl.innerHTML = '';
 
   for (let dr = 0; dr < 8; dr += 1) {
     for (let dc = 0; dc < 8; dc += 1) {
       const r = orientation === 'w' ? dr : 7 - dr;
       const c = orientation === 'w' ? dc : 7 - dc;
-      const piece = state.board[r][c];
+      const piece = view.board[r][c];
       const cell = document.createElement('div');
       cell.className = `cell ${(r + c) % 2 === 0 ? 'light' : 'dark'}`;
       cell.setAttribute('role', 'gridcell');
 
-      if (state.selected && state.selected.r === r && state.selected.c === c) {
+      if (
+        interactive &&
+        state.selected &&
+        state.selected.r === r &&
+        state.selected.c === c
+      ) {
         cell.classList.add('selected');
       }
 
       if (
-        state.lastMove &&
-        ((state.lastMove.from.r === r && state.lastMove.from.c === c) ||
-          (state.lastMove.to.r === r && state.lastMove.to.c === c))
+        view.lastMove &&
+        ((view.lastMove.from.r === r && view.lastMove.from.c === c) ||
+          (view.lastMove.to.r === r && view.lastMove.to.c === c))
       ) {
         cell.classList.add('last-move');
       }
@@ -204,11 +233,13 @@ function updateCoordinates() {
 }
 
 function renderStatus() {
-  statusEl.classList.remove('check', 'result');
+  statusEl.classList.remove('check', 'result', 'review');
   statusEl.textContent = statusText();
 
   if (connectionLost) {
     statusEl.classList.add('check');
+  } else if (isReviewing()) {
+    statusEl.classList.add('review');
   } else if (isGameOver()) {
     statusEl.classList.add('result');
   } else if (state.status === 'playing' && isInCheck(state.board, state.turn)) {
@@ -227,7 +258,8 @@ function renderHeader() {
 function renderMoveList() {
   moveListEl.innerHTML = '';
 
-  if (state.moveLog.length === 0) {
+  const total = state.moveLog.length;
+  if (total === 0) {
     const empty = document.createElement('p');
     empty.className = 'move-empty';
     empty.textContent = 'Пока нет ходов';
@@ -235,7 +267,11 @@ function renderMoveList() {
     return;
   }
 
-  for (let i = 0; i < state.moveLog.length; i += 2) {
+  // При просмотре подсвечиваем ход, после которого открыта позиция;
+  // в текущей позиции — последний сделанный ход.
+  const activePly = reviewPly === null ? total - 1 : reviewPly - 1;
+
+  for (let i = 0; i < total; i += 2) {
     const row = document.createElement('div');
     row.className = 'move-row';
 
@@ -244,30 +280,89 @@ function renderMoveList() {
     number.textContent = `${i / 2 + 1}.`;
 
     const white = document.createElement('span');
+    white.className = 'move-item';
+    white.dataset.ply = String(i);
     white.textContent = state.moveLog[i] || '';
+    white.title = `Показать позицию после хода ${i + 1}`;
+    if (activePly === i) white.classList.add('active');
 
     const black = document.createElement('span');
-    black.textContent = state.moveLog[i + 1] || '';
+    black.className = 'move-item';
+    if (state.moveLog[i + 1]) {
+      black.dataset.ply = String(i + 1);
+      black.textContent = state.moveLog[i + 1];
+      black.title = `Показать позицию после хода ${i + 2}`;
+      if (activePly === i + 1) black.classList.add('active');
+    }
 
     row.append(number, white, black);
     moveListEl.appendChild(row);
   }
 
-  moveListEl.scrollTop = moveListEl.scrollHeight;
+  if (reviewPly === null) {
+    moveListEl.scrollTop = moveListEl.scrollHeight;
+  } else {
+    const active = moveListEl.querySelector('.move-item.active');
+    if (active) active.scrollIntoView({ block: 'nearest' });
+    else moveListEl.scrollTop = 0;
+  }
+}
+
+function renderHistoryNav() {
+  const total = state.moveLog.length;
+  const current = reviewPly === null ? total : reviewPly;
+
+  historyPrevBtn.disabled = total === 0 || current === 0;
+  historyNextBtn.disabled = total === 0 || reviewPly === null;
+  historyPositionEl.textContent =
+    reviewPly === null ? 'Текущая' : `${reviewPly} / ${total}`;
+}
+
+// ---------- Просмотр истории ----------
+
+function goToPly(ply) {
+  const total = state.moveLog.length;
+  const target = Math.max(0, Math.min(total, ply));
+
+  state.selected = null;
+  // Номер полухода совпадает с текущей позицией — выходим из просмотра.
+  reviewPly = target >= total ? null : target;
+  render();
+}
+
+function reviewPrev() {
+  const total = state.moveLog.length;
+  if (total === 0) return;
+
+  const current = reviewPly === null ? total : reviewPly;
+  if (current === 0) return;
+  goToPly(current - 1);
+}
+
+function reviewNext() {
+  if (reviewPly === null) return;
+  goToPly(reviewPly + 1);
+}
+
+function stopReview() {
+  if (reviewPly === null) return;
+  reviewPly = null;
+  render();
 }
 
 function renderCaptured() {
+  const view = getViewState();
   capturedWEl.innerHTML = '';
   capturedBEl.innerHTML = '';
 
-  for (const piece of state.captured.b) {
+  for (const piece of view.captured.b) {
     const span = document.createElement('span');
     span.className = 'piece-b';
     span.textContent = SYMBOLS[piece];
     capturedWEl.appendChild(span);
   }
 
-  for (const piece of state.captured.w) {
+  for (const piece of view.captured.w) {
     const span = document.createElement('span');
     span.className = 'piece-w';
     span.textContent = SYMBOLS[piece];
@@ -283,7 +378,7 @@ function renderOverlay() {
     return;
   }
 
-  if (isGameOver()) {
+  if (isGameOver() && !isReviewing()) {
     overlayTextEl.textContent = statusText();
     overlayRestartBtn.textContent = onlineReady ? 'Покинуть партию' : 'Новая игра';
     boardOverlayEl.hidden = false;
@@ -298,6 +393,7 @@ function renderControls() {
     state.history.length === 0 ||
     pendingUndo !== null ||
     connectionLost ||
+    isReviewing() ||
     (online !== null && !onlineReady);
 
   restartBtn.textContent = onlineReady && !connectionLost ? 'Покинуть партию' : 'Новая игра';
@@ -306,6 +402,7 @@ function renderControls() {
 // ---------- Взаимодействие с доской ----------
 
 function canInteractWithBoard() {
+  if (isReviewing()) return false;
   if (pendingPromotion) return false;
   if (connectionLost) return false;
   if (isGameOver()) return false;
@@ -358,6 +455,8 @@ function commitMove(from, to, promotionType = 'Q') {
   const plyBefore = state.moveLog.length;
   const result = makeMove(state, from, to, promotionType);
   if (!result) return;
+
+  reviewPly = null;
 
   if (onlineReady && online) {
     online.send({
@@ -431,7 +530,7 @@ function cancelPromotion() {
 // ---------- Отмена хода ----------
 
 function requestUndo() {
-  if (connectionLost) return;
+  if (connectionLost || isReviewing()) return;
 
   if (onlineReady && online) {
     if (pendingUndo || state.history.length === 0) return;
@@ -445,7 +544,10 @@ function requestUndo() {
     return;
   }
 
-  if (undoMove(state)) render();
+  if (undoMove(state)) {
+    reviewPly = null;
+    render();
+  }
 }
 
 function acceptUndoRequest() {
@@ -454,6 +556,7 @@ function acceptUndoRequest() {
   online.send({ type: 'undo-accept' });
   pendingUndo = null;
   confirmModal.hidden = true;
+  reviewPly = null;
   undoMove(state);
   render();
   toast('Ход отменён');
@@ -498,6 +601,7 @@ function onUndoRequest() {
 function onUndoAccept() {
   if (pendingUndo !== 'sent') return;
   pendingUndo = null;
+  reviewPly = null;
   undoMove(state);
   render();
   toast('Соперник разрешил отмену хода');
@@ -532,6 +636,7 @@ function handleConnected() {
   lobbyModal.hidden = true;
 
   orientation = onlineColor === 'b' ? 'b' : 'w';
+  reviewPly = null;
   resetState();
   render();
 
@@ -550,6 +655,7 @@ function handleConnectionLost() {
   pendingUndo = null;
   pendingPromotion = null;
   confirmModal.hidden = true;
+  reviewPly = null;
 
   if (wasReady) {
     connectionLost = true;
@@ -603,6 +709,8 @@ function applyRemoteMove(message) {
   }
 
   pendingPromotion = null;
+  // Если игрок просматривал историю, возвращаем его к актуальной позиции.
+  reviewPly = null;
   render();
 }
 
@@ -618,6 +726,7 @@ function onPeerBye() {
   pendingUndo = null;
   pendingPromotion = null;
   confirmModal.hidden = true;
+  reviewPly = null;
 
   if (wasReady) {
     connectionLost = true;
@@ -653,6 +762,7 @@ function fullReset() {
   orientation = 'w';
   confirmModal.hidden = true;
   lobbyModal.hidden = true;
+  reviewPly = null;
   resetState();
   render();
 }
@@ -901,6 +1011,17 @@ undoBtn.addEventListener('click', requestUndo);
 restartBtn.addEventListener('click', handleRestartButton);
 overlayRestartBtn.addEventListener('click', handleOverlayButton);
 
+historyPrevBtn.addEventListener('click', reviewPrev);
+historyNextBtn.addEventListener('click', reviewNext);
+
+moveListEl.addEventListener('click', (event) => {
+  const item = event.target.closest('.move-item');
+  if (!item || item.dataset.ply === undefined) return;
+  const ply = Number(item.dataset.ply);
+  if (!Number.isInteger(ply)) return;
+  goToPly(ply + 1);
+});
+
 confirmYesBtn.addEventListener('click', acceptUndoRequest);
 confirmNoBtn.addEventListener('click', declineUndoRequest);
 
@@ -957,6 +1078,14 @@ window.addEventListener('pagehide', notifyPeerLeaving);
 window.addEventListener('beforeunload', notifyPeerLeaving);
 
 document.addEventListener('keydown', (event) => {
+  const target = event.target;
+  const typing =
+    target instanceof HTMLElement &&
+    (target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' ||
+      target.isContentEditable);
+
   if (event.key === 'Escape') {
     if (!confirmModal.hidden) {
       declineUndoRequest();
@@ -970,10 +1099,30 @@ document.addEventListener('keydown', (event) => {
       cancelPromotion();
       return;
     }
+    if (isReviewing()) {
+      stopReview();
+      return;
+    }
     if (state.selected) {
       state.selected = null;
       render();
     }
+    return;
+  }
+
+  if (typing) return;
+
+  if (!lobbyModal.hidden || !confirmModal.hidden || pendingPromotion) return;
+
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    reviewPrev();
+    return;
+  }
+
+  if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    reviewNext();
     return;
   }
 
