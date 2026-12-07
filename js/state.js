@@ -1,4 +1,4 @@
-import { positionKey } from './chessRules.js?v=3';
+import { positionKey } from './chessRules.js?v=4';
 
 const INITIAL_BOARD = [
   ['bR', 'bN', 'bB', 'bQ', 'bK', 'bB', 'bN', 'bR'],

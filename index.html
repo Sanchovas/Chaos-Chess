@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chaos Chess</title>
-  <link rel="stylesheet" href="style.css?v=3" />
+  <link rel="stylesheet" href="style.css?v=4" />
 </head>
 <body>
   <div class="game-container">
@@ -13,6 +13,7 @@
       <div class="header-right">
         <span id="net-badge" class="net-badge" hidden></span>
         <div id="status" class="status" role="status" aria-live="polite">Ход: белые</div>
+        <button id="appearance-btn" class="btn btn-small" type="button">Оформление</button>
         <button id="friend-btn" class="btn btn-small" type="button">С другом</button>
       </div>
     </header>
@@ -143,6 +144,23 @@
     </div>
   </div>
 
+  <div id="appearance-modal" class="modal" hidden>
+    <div class="modal-card appearance-card" role="dialog" aria-modal="true" aria-labelledby="appearance-title">
+      <button id="appearance-close" class="modal-close" type="button" aria-label="Закрыть">×</button>
+      <h2 id="appearance-title">Оформление</h2>
+      <p class="lobby-note">Выберите набор фигур и тему доски. Настройка сохраняется в этом браузере.</p>
+
+      <p class="field-label">Набор фигур</p>
+      <div id="piece-set-options" class="piece-set-options" role="group" aria-label="Набор фигур"></div>
+
+      <p class="field-label">Тема доски</p>
+      <div id="board-theme-options" class="board-theme-options" role="group" aria-label="Тема доски"></div>
+
+      <p id="appearance-credit" class="appearance-credit"></p>
+      <button id="appearance-reset" class="btn btn-ghost" type="button">Сбросить по умолчанию</button>
+    </div>
+  </div>
+
   <div id="confirm-modal" class="modal" hidden>
     <div class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
       <h2 id="confirm-title">Запрос на отмену хода</h2>
@@ -156,6 +174,6 @@
 
   <div id="toast" class="toast" hidden></div>
 
-  <script type="module" src="js/main.js?v=3"></script>
+  <script type="module" src="js/main.js?v=4"></script>
 </body>
 </html>

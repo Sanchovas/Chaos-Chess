@@ -1,4 +1,4 @@
-import { state, resetState } from './state.js?v=3';
+import { state, resetState } from './state.js?v=4';
 import {
   getLegalMoves,
   makeMove,
@@ -6,8 +6,8 @@ import {
   isInCheck,
   findKing,
   squareName,
-} from './chessRules.js?v=3';
-import { OnlineGame } from './network.js?v=3';
+} from './chessRules.js?v=4';
+import { OnlineGame } from './network.js?v=4';
 
 const boardEl = document.getElementById('board');
 const boardOverlayEl = document.getElementById('board-overlay');
@@ -16,6 +16,13 @@ const overlayRestartBtn = document.getElementById('overlay-restart');
 const statusEl = document.getElementById('status');
 const netBadgeEl = document.getElementById('net-badge');
 const friendBtn = document.getElementById('friend-btn');
+const appearanceBtn = document.getElementById('appearance-btn');
+const appearanceModal = document.getElementById('appearance-modal');
+const appearanceCloseBtn = document.getElementById('appearance-close');
+const appearanceResetBtn = document.getElementById('appearance-reset');
+const pieceSetOptionsEl = document.getElementById('piece-set-options');
+const boardThemeOptionsEl = document.getElementById('board-theme-options');
+const appearanceCreditEl = document.getElementById('appearance-credit');
 const moveListEl = document.getElementById('move-list');
 const historyPrevBtn = document.getElementById('history-prev');
 const historyNextBtn = document.getElementById('history-next');
@@ -56,16 +63,186 @@ const toastEl = document.getElementById('toast');
 const rankLabels = [...document.querySelectorAll('.rank-labels span')];
 const fileLabels = [...document.querySelectorAll('.file-labels span')];
 
-const SYMBOLS = {
-  wK: '♔', wQ: '♕', wR: '♖', wB: '♗', wN: '♘', wP: '♙',
-  bK: '♚', bQ: '♛', bR: '♜', bB: '♝', bN: '♞', bP: '♟',
-};
-
 const PIECE_NAMES = {
   K: 'король', Q: 'ферзь', R: 'ладья', B: 'слон', N: 'конь', P: 'пешка',
 };
 
 const PROMOTION_TYPES = ['Q', 'R', 'B', 'N'];
+
+// ---------- Оформление ----------
+
+const PIECE_SETS = {
+  tatiana: {
+    name: 'Tatiana',
+    author: 'sadsnake1',
+    license: 'CC BY-NC-SA 4.0',
+  },
+  chessnut: {
+    name: 'Chessnut',
+    author: 'Alexis Luengas',
+    license: 'Apache 2.0',
+  },
+  fantasy: {
+    name: 'Fantasy',
+    author: 'Maurizio Monge',
+    license: 'MIT',
+  },
+  rhosgfx: {
+    name: 'RhosGFX',
+    author: 'RhosGFX',
+    license: 'CC0 1.0',
+  },
+};
+
+const BOARD_THEMES = {
+  classic: 'Классика',
+  teal: 'Зелёная',
+  wood: 'Дерево',
+  blue: 'Синяя',
+  night: 'Ночная',
+};
+
+const DEFAULT_PIECE_SET = 'tatiana';
+const DEFAULT_BOARD_THEME = 'classic';
+const APPEARANCE_KEY = 'chaos-chess-appearance';
+
+const appearance = {
+  pieceSet: DEFAULT_PIECE_SET,
+  boardTheme: DEFAULT_BOARD_THEME,
+};
+
+function loadAppearance() {
+  try {
+    const raw = localStorage.getItem(APPEARANCE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved && PIECE_SETS[saved.pieceSet]) {
+      appearance.pieceSet = saved.pieceSet;
+    }
+    if (saved && BOARD_THEMES[saved.boardTheme]) {
+      appearance.boardTheme = saved.boardTheme;
+    }
+  } catch {
+    // Повреждённые настройки — просто используем значения по умолчанию.
+  }
+}
+
+function saveAppearance() {
+  try {
+    localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance));
+  } catch {
+    // localStorage может быть недоступен (приватный режим) — не мешаем игре.
+  }
+}
+
+function applyAppearance() {
+  document.documentElement.dataset.boardTheme = appearance.boardTheme;
+  document.documentElement.dataset.pieceSet = appearance.pieceSet;
+}
+
+function pieceSrc(piece) {
+  return `assets/pieces/${appearance.pieceSet}/${piece}.svg`;
+}
+
+function createPieceImage(piece, className) {
+  const img = document.createElement('img');
+  img.src = pieceSrc(piece);
+  img.alt = '';
+  img.className = className;
+  img.draggable = false;
+  return img;
+}
+
+function renderAppearanceOptions() {
+  pieceSetOptionsEl.innerHTML = '';
+  for (const [id, set] of Object.entries(PIECE_SETS)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'piece-set-option';
+    if (id === appearance.pieceSet) button.classList.add('selected');
+    button.setAttribute('aria-pressed', String(id === appearance.pieceSet));
+
+    const preview = document.createElement('span');
+    preview.className = 'piece-set-preview';
+    for (const piece of ['wN', 'bK']) {
+      const img = document.createElement('img');
+      img.src = `assets/pieces/${id}/${piece}.svg`;
+      img.alt = '';
+      preview.appendChild(img);
+    }
+
+    const meta = document.createElement('span');
+    meta.className = 'piece-set-meta';
+    const name = document.createElement('span');
+    name.className = 'piece-set-name';
+    name.textContent = set.name;
+    const license = document.createElement('span');
+    license.className = 'piece-set-license';
+    license.textContent = `${set.author} · ${set.license}`;
+    meta.append(name, license);
+    button.append(preview, meta);
+
+    button.addEventListener('click', () => {
+      appearance.pieceSet = id;
+      applyAppearance();
+      saveAppearance();
+      renderAppearanceOptions();
+      render();
+    });
+    pieceSetOptionsEl.appendChild(button);
+  }
+
+  boardThemeOptionsEl.innerHTML = '';
+  for (const [id, label] of Object.entries(BOARD_THEMES)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'board-theme-option';
+    button.dataset.theme = id;
+    if (id === appearance.boardTheme) button.classList.add('selected');
+    button.setAttribute('aria-pressed', String(id === appearance.boardTheme));
+
+    const swatch = document.createElement('span');
+    swatch.className = 'theme-swatch';
+    for (let i = 0; i < 4; i += 1) {
+      swatch.appendChild(document.createElement('span'));
+    }
+
+    const text = document.createElement('span');
+    text.textContent = label;
+
+    button.append(swatch, text);
+    button.addEventListener('click', () => {
+      appearance.boardTheme = id;
+      applyAppearance();
+      saveAppearance();
+      renderAppearanceOptions();
+    });
+    boardThemeOptionsEl.appendChild(button);
+  }
+
+  const set = PIECE_SETS[appearance.pieceSet];
+  appearanceCreditEl.textContent =
+    `Фигуры: ${set.name} © ${set.author}, ${set.license}. ` +
+    'Наборы взяты из открытого репозитория Lichess.';
+}
+
+function openAppearance() {
+  renderAppearanceOptions();
+  appearanceModal.hidden = false;
+}
+
+function closeAppearance() {
+  appearanceModal.hidden = true;
+}
+
+function resetAppearance() {
+  appearance.pieceSet = DEFAULT_PIECE_SET;
+  appearance.boardTheme = DEFAULT_BOARD_THEME;
+  applyAppearance();
+  saveAppearance();
+  renderAppearanceOptions();
+  render();
+}
 
 // --- Состояние интерфейса и сетевой игры ---
 let orientation = 'w'; // какая сторона снизу
@@ -206,10 +383,7 @@ function renderBoard() {
       }
 
       if (piece) {
-        const span = document.createElement('span');
-        span.textContent = SYMBOLS[piece];
-        span.className = piece[0] === 'w' ? 'piece-w' : 'piece-b';
-        cell.appendChild(span);
+        cell.appendChild(createPieceImage(piece, 'piece-img'));
       }
 
       const square = squareName({ r, c });
@@ -356,17 +530,11 @@ function renderCaptured() {
   capturedBEl.innerHTML = '';
 
   for (const piece of view.captured.b) {
-    const span = document.createElement('span');
-    span.className = 'piece-b';
-    span.textContent = SYMBOLS[piece];
-    capturedWEl.appendChild(span);
+    capturedWEl.appendChild(createPieceImage(piece, 'captured-piece'));
   }
 
   for (const piece of view.captured.w) {
-    const span = document.createElement('span');
-    span.className = 'piece-w';
-    span.textContent = SYMBOLS[piece];
-    capturedBEl.appendChild(span);
+    capturedBEl.appendChild(createPieceImage(piece, 'captured-piece'));
   }
 }
 
@@ -497,10 +665,7 @@ function showPromotionModal() {
     button.title = PIECE_NAMES[type];
     button.setAttribute('aria-label', PIECE_NAMES[type]);
 
-    const span = document.createElement('span');
-    span.className = color === 'w' ? 'piece-w' : 'piece-b';
-    span.textContent = SYMBOLS[color + type];
-    button.appendChild(span);
+    button.appendChild(createPieceImage(color + type, 'piece-img'));
 
     button.addEventListener('click', () => choosePromotion(type));
     promotionOptions.appendChild(button);
@@ -1028,6 +1193,13 @@ confirmNoBtn.addEventListener('click', declineUndoRequest);
 friendBtn.addEventListener('click', () => openLobby('choose'));
 lobbyCloseBtn.addEventListener('click', cancelLobby);
 
+appearanceBtn.addEventListener('click', openAppearance);
+appearanceCloseBtn.addEventListener('click', closeAppearance);
+appearanceResetBtn.addEventListener('click', resetAppearance);
+appearanceModal.addEventListener('click', (event) => {
+  if (event.target === appearanceModal) closeAppearance();
+});
+
 lobbyCreateBtn.addEventListener('click', () => showLobbyStep('create'));
 lobbyJoinBtn.addEventListener('click', () => showLobbyStep('join'));
 
@@ -1091,6 +1263,10 @@ document.addEventListener('keydown', (event) => {
       declineUndoRequest();
       return;
     }
+    if (!appearanceModal.hidden) {
+      closeAppearance();
+      return;
+    }
     if (!lobbyModal.hidden) {
       cancelLobby();
       return;
@@ -1133,6 +1309,10 @@ document.addEventListener('keydown', (event) => {
 });
 
 // ---------- Старт ----------
+
+loadAppearance();
+applyAppearance();
+renderAppearanceOptions();
 
 function joinCodeFromLink() {
   if (!location.hash.startsWith('#join=')) return '';
