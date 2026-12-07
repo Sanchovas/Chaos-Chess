@@ -7,12 +7,15 @@ import {
   findKing,
   squareName,
 } from './chessRules.js';
+import { OnlineGame } from './network.js';
 
 const boardEl = document.getElementById('board');
 const boardOverlayEl = document.getElementById('board-overlay');
 const overlayTextEl = document.getElementById('overlay-text');
 const overlayRestartBtn = document.getElementById('overlay-restart');
 const statusEl = document.getElementById('status');
+const netBadgeEl = document.getElementById('net-badge');
+const friendBtn = document.getElementById('friend-btn');
 const moveListEl = document.getElementById('move-list');
 const capturedWEl = document.getElementById('captured-w');
 const capturedBEl = document.getElementById('captured-b');
@@ -20,6 +23,35 @@ const undoBtn = document.getElementById('undo');
 const restartBtn = document.getElementById('restart');
 const promotionModal = document.getElementById('promotion-modal');
 const promotionOptions = document.getElementById('promotion-options');
+const confirmModal = document.getElementById('confirm-modal');
+const confirmTitle = document.getElementById('confirm-title');
+const confirmText = document.getElementById('confirm-text');
+const confirmYesBtn = document.getElementById('confirm-yes');
+const confirmNoBtn = document.getElementById('confirm-no');
+const lobbyModal = document.getElementById('lobby-modal');
+const lobbyCloseBtn = document.getElementById('lobby-close');
+const lobbyStepChoose = document.getElementById('lobby-step-choose');
+const lobbyStepCreate = document.getElementById('lobby-step-create');
+const lobbyStepJoin = document.getElementById('lobby-step-join');
+const lobbyCreateBtn = document.getElementById('lobby-create');
+const lobbyJoinBtn = document.getElementById('lobby-join');
+const createGameBtn = document.getElementById('create-game');
+const inviteBox = document.getElementById('invite-box');
+const inviteLinkEl = document.getElementById('invite-link');
+const inviteCodeEl = document.getElementById('invite-code');
+const answerInputEl = document.getElementById('answer-input');
+const connectAnswerBtn = document.getElementById('connect-answer');
+const createStatusEl = document.getElementById('create-status');
+const joinCodeEl = document.getElementById('join-code');
+const joinGameBtn = document.getElementById('join-game');
+const joinAnswerBox = document.getElementById('join-answer-box');
+const answerCodeEl = document.getElementById('answer-code');
+const joinStatusEl = document.getElementById('join-status');
+const joinErrorEl = document.getElementById('join-error');
+const toastEl = document.getElementById('toast');
+
+const rankLabels = [...document.querySelectorAll('.rank-labels span')];
+const fileLabels = [...document.querySelectorAll('.file-labels span')];
 
 const SYMBOLS = {
   wK: '♔', wQ: '♕', wR: '♖', wB: '♗', wN: '♘', wP: '♙',
@@ -32,8 +64,16 @@ const PIECE_NAMES = {
 
 const PROMOTION_TYPES = ['Q', 'R', 'B', 'N'];
 
-// Ожидающее превращение пешки: { from, to }.
-let pendingPromotion = null;
+// --- Состояние интерфейса и сетевой игры ---
+let orientation = 'w'; // какая сторона снизу
+let online = null; // активная P2P-сессия (может быть ещё не подключена)
+let onlineColor = null; // 'w' | 'b'
+let onlineReady = false; // DataChannel открыт
+let pendingUndo = null; // null | 'sent' | 'received'
+let connectionLost = false;
+let pendingPromotion = null; // { from, to }
+let toastTimer = null;
+let leaveSent = false;
 
 function isGameOver() {
   return state.status !== 'playing';
@@ -43,10 +83,21 @@ function sideName(color) {
   return color === 'w' ? 'белые' : 'чёрные';
 }
 
-function statusText() {
+function isMyTurn() {
+  return !onlineReady || state.turn === onlineColor;
+}
+
+// ---------- Тексты статуса ----------
+
+function resultText() {
   switch (state.status) {
-    case 'checkmate':
-      return `Мат! Победили ${sideName(state.turn === 'w' ? 'b' : 'w')}`;
+    case 'checkmate': {
+      const winner = state.turn === 'w' ? 'b' : 'w';
+      if (onlineReady) {
+        return winner === onlineColor ? 'Мат! Вы победили' : 'Мат! Вы проиграли';
+      }
+      return `Мат! Победили ${sideName(winner)}`;
+    }
     case 'stalemate':
       return 'Пат — ничья';
     case 'draw-material':
@@ -55,20 +106,35 @@ function statusText() {
       return 'Ничья: правило 50 ходов';
     case 'draw-repetition':
       return 'Ничья: троекратное повторение';
-    default: {
-      const check = isInCheck(state.board, state.turn);
-      return `Ход: ${sideName(state.turn)}${check ? ' · шах!' : ''}`;
-    }
+    default:
+      return '';
   }
 }
+
+function statusText() {
+  if (connectionLost) return 'Соперник отключился';
+  if (pendingUndo === 'sent') return 'Ожидание отмены хода…';
+  if (isGameOver()) return resultText();
+
+  const check = isInCheck(state.board, state.turn) ? ' · шах!' : '';
+
+  if (onlineReady) {
+    return `${isMyTurn() ? 'Ваш ход' : 'Ход соперника'} · ${sideName(state.turn)}${check}`;
+  }
+
+  return `Ход: ${sideName(state.turn)}${check}`;
+}
+
+// ---------- Отрисовка ----------
 
 function render() {
   renderBoard();
   renderStatus();
+  renderHeader();
   renderMoveList();
   renderCaptured();
   renderOverlay();
-  undoBtn.disabled = state.history.length === 0;
+  renderControls();
 }
 
 function renderBoard() {
@@ -80,8 +146,10 @@ function renderBoard() {
 
   boardEl.innerHTML = '';
 
-  for (let r = 0; r < 8; r += 1) {
-    for (let c = 0; c < 8; c += 1) {
+  for (let dr = 0; dr < 8; dr += 1) {
+    for (let dc = 0; dc < 8; dc += 1) {
+      const r = orientation === 'w' ? dr : 7 - dr;
+      const c = orientation === 'w' ? dc : 7 - dc;
       const piece = state.board[r][c];
       const cell = document.createElement('div');
       cell.className = `cell ${(r + c) % 2 === 0 ? 'light' : 'dark'}`;
@@ -105,7 +173,6 @@ function renderBoard() {
 
       const move = moveIndex.get(`${r},${c}`);
       if (move) {
-        // Взятие — либо фигура на клетке, либо взятие на проходе.
         cell.classList.add(piece || move.enPassant ? 'capture' : 'move');
       }
 
@@ -123,17 +190,38 @@ function renderBoard() {
       boardEl.appendChild(cell);
     }
   }
+
+  updateCoordinates();
+}
+
+function updateCoordinates() {
+  rankLabels.forEach((label, index) => {
+    label.textContent = String(orientation === 'w' ? 8 - index : index + 1);
+  });
+  fileLabels.forEach((label, index) => {
+    label.textContent = 'abcdefgh'[orientation === 'w' ? index : 7 - index];
+  });
 }
 
 function renderStatus() {
   statusEl.classList.remove('check', 'result');
   statusEl.textContent = statusText();
 
-  if (state.status === 'playing' && isInCheck(state.board, state.turn)) {
+  if (connectionLost) {
     statusEl.classList.add('check');
   } else if (isGameOver()) {
     statusEl.classList.add('result');
+  } else if (state.status === 'playing' && isInCheck(state.board, state.turn)) {
+    statusEl.classList.add('check');
   }
+}
+
+function renderHeader() {
+  netBadgeEl.hidden = !onlineReady;
+  if (onlineReady) {
+    netBadgeEl.textContent = `Вы: ${sideName(onlineColor)}`;
+  }
+  friendBtn.hidden = Boolean(online) || onlineReady;
 }
 
 function renderMoveList() {
@@ -172,7 +260,6 @@ function renderCaptured() {
   capturedWEl.innerHTML = '';
   capturedBEl.innerHTML = '';
 
-  // Белые захватили чёрные фигуры.
   for (const piece of state.captured.b) {
     const span = document.createElement('span');
     span.className = 'piece-b';
@@ -180,7 +267,6 @@ function renderCaptured() {
     capturedWEl.appendChild(span);
   }
 
-  // Чёрные захватили белые фигуры.
   for (const piece of state.captured.w) {
     const span = document.createElement('span');
     span.className = 'piece-w';
@@ -190,20 +276,50 @@ function renderCaptured() {
 }
 
 function renderOverlay() {
+  if (connectionLost) {
+    overlayTextEl.textContent = 'Соперник отключился';
+    overlayRestartBtn.textContent = 'Новая игра';
+    boardOverlayEl.hidden = false;
+    return;
+  }
+
   if (isGameOver()) {
     overlayTextEl.textContent = statusText();
+    overlayRestartBtn.textContent = onlineReady ? 'Покинуть партию' : 'Новая игра';
     boardOverlayEl.hidden = false;
-  } else {
-    boardOverlayEl.hidden = true;
+    return;
   }
+
+  boardOverlayEl.hidden = true;
+}
+
+function renderControls() {
+  undoBtn.disabled =
+    state.history.length === 0 ||
+    pendingUndo !== null ||
+    connectionLost ||
+    (online !== null && !onlineReady);
+
+  restartBtn.textContent = onlineReady && !connectionLost ? 'Покинуть партию' : 'Новая игра';
+}
+
+// ---------- Взаимодействие с доской ----------
+
+function canInteractWithBoard() {
+  if (pendingPromotion) return false;
+  if (connectionLost) return false;
+  if (isGameOver()) return false;
+  if (online && !onlineReady) return false;
+  if (pendingUndo) return false;
+  if (!isMyTurn()) return false;
+  return true;
 }
 
 function handleCellClick(r, c) {
-  if (pendingPromotion || isGameOver()) return;
+  if (!canInteractWithBoard()) return;
 
   const piece = state.board[r][c];
 
-  // Выбор своей фигуры (повторный клик снимает выбор).
   if (piece && piece[0] === state.turn) {
     if (state.selected && state.selected.r === r && state.selected.c === c) {
       state.selected = null;
@@ -235,9 +351,41 @@ function handleCellClick(r, c) {
     return;
   }
 
-  makeMove(state, state.selected, { r, c });
+  commitMove(state.selected, { r, c });
+}
+
+function commitMove(from, to, promotionType = 'Q') {
+  const plyBefore = state.moveLog.length;
+  const result = makeMove(state, from, to, promotionType);
+  if (!result) return;
+
+  if (onlineReady && online) {
+    online.send({
+      type: 'move',
+      from: { r: from.r, c: from.c },
+      to: { r: to.r, c: to.c },
+      promotion: result.move.promotion ? promotionType : null,
+      color: onlineColor,
+      ply: plyBefore,
+    });
+  }
+
   render();
 }
+
+function validSquare(square) {
+  return (
+    square &&
+    Number.isInteger(square.r) &&
+    Number.isInteger(square.c) &&
+    square.r >= 0 &&
+    square.r < 8 &&
+    square.c >= 0 &&
+    square.c < 8
+  );
+}
+
+// ---------- Превращение пешки ----------
 
 function showPromotionModal() {
   const color = state.turn;
@@ -269,8 +417,7 @@ function choosePromotion(type) {
   pendingPromotion = null;
   promotionModal.hidden = true;
 
-  makeMove(state, from, to, type);
-  render();
+  commitMove(from, to, type);
 }
 
 function cancelPromotion() {
@@ -281,29 +428,549 @@ function cancelPromotion() {
   render();
 }
 
-function restart() {
+// ---------- Отмена хода ----------
+
+function requestUndo() {
+  if (connectionLost) return;
+
+  if (onlineReady && online) {
+    if (pendingUndo || state.history.length === 0) return;
+    if (!online.send({ type: 'undo-request' })) {
+      toast('Нет соединения с соперником');
+      return;
+    }
+    pendingUndo = 'sent';
+    render();
+    toast('Запрос на отмену отправлен сопернику');
+    return;
+  }
+
+  if (undoMove(state)) render();
+}
+
+function acceptUndoRequest() {
+  if (pendingUndo !== 'received' || !online) return;
+
+  online.send({ type: 'undo-accept' });
+  pendingUndo = null;
+  confirmModal.hidden = true;
+  undoMove(state);
+  render();
+  toast('Ход отменён');
+}
+
+function declineUndoRequest() {
+  if (pendingUndo !== 'received' || !online) return;
+
+  online.send({ type: 'undo-decline' });
+  pendingUndo = null;
+  confirmModal.hidden = true;
+  render();
+  toast('Вы отклонили отмену хода');
+}
+
+function onUndoRequest() {
+  if (!onlineReady) return;
+
+  if (pendingPromotion) {
+    online.send({ type: 'undo-decline' });
+    return;
+  }
+  if (pendingUndo === 'sent') {
+    online.send({ type: 'undo-accept' });
+    return;
+  }
+  if (pendingUndo === 'received') return;
+  if (state.history.length === 0) {
+    online.send({ type: 'undo-decline' });
+    return;
+  }
+
+  pendingUndo = 'received';
+  confirmTitle.textContent = 'Запрос на отмену хода';
+  confirmText.textContent = 'Соперник просит отменить последний ход. Разрешить?';
+  confirmYesBtn.textContent = 'Разрешить';
+  confirmNoBtn.textContent = 'Отклонить';
+  confirmModal.hidden = false;
+  render();
+}
+
+function onUndoAccept() {
+  if (pendingUndo !== 'sent') return;
+  pendingUndo = null;
+  undoMove(state);
+  render();
+  toast('Соперник разрешил отмену хода');
+}
+
+function onUndoDecline() {
+  if (pendingUndo !== 'sent') return;
+  pendingUndo = null;
+  render();
+  toast('Соперник отклонил отмену хода');
+}
+
+// ---------- Сеть ----------
+
+function networkHandlers() {
+  return {
+    onOpen: handleConnected,
+    onClose: handleConnectionLost,
+    onMessage: handleNetMessage,
+  };
+}
+
+function handleConnected() {
+  if (!online || onlineReady) return;
+
+  onlineReady = true;
+  connectionLost = false;
+  pendingUndo = null;
   pendingPromotion = null;
-  promotionModal.hidden = true;
+  leaveSent = false;
+  confirmModal.hidden = true;
+  lobbyModal.hidden = true;
+
+  orientation = onlineColor === 'b' ? 'b' : 'w';
+  resetState();
+  render();
+
+  toast(
+    `Соединение установлено. Вы играете за ${onlineColor === 'w' ? 'белых' : 'чёрных'}.`,
+  );
+}
+
+function handleConnectionLost() {
+  if (!online) return;
+
+  const wasReady = onlineReady;
+  online = null;
+  onlineReady = false;
+  onlineColor = null;
+  pendingUndo = null;
+  pendingPromotion = null;
+  confirmModal.hidden = true;
+
+  if (wasReady) {
+    connectionLost = true;
+    orientation = 'w';
+    render();
+    toast('Соперник отключился');
+  } else {
+    createStatusEl.classList.add('error');
+    createStatusEl.textContent = 'Соединение не установлено.';
+    joinErrorEl.textContent = 'Соединение не установлено.';
+    render();
+  }
+}
+
+function handleNetMessage(message) {
+  switch (message.type) {
+    case 'move':
+      applyRemoteMove(message);
+      break;
+    case 'undo-request':
+      onUndoRequest();
+      break;
+    case 'undo-accept':
+      onUndoAccept();
+      break;
+    case 'undo-decline':
+      onUndoDecline();
+      break;
+    case 'bye':
+      onPeerBye();
+      break;
+    default:
+      break;
+  }
+}
+
+function applyRemoteMove(message) {
+  if (!onlineReady || connectionLost) return;
+  if (message.color === onlineColor) return;
+  if (message.ply !== state.moveLog.length) {
+    toast('Рассинхронизация партии. Начните новую игру.');
+    return;
+  }
+  if (!validSquare(message.from) || !validSquare(message.to)) return;
+
+  const promotion = PROMOTION_TYPES.includes(message.promotion) ? message.promotion : 'Q';
+  const result = makeMove(state, message.from, message.to, promotion);
+  if (!result) {
+    toast('Не удалось применить ход соперника');
+    return;
+  }
+
+  pendingPromotion = null;
+  render();
+}
+
+function onPeerBye() {
+  if (online) {
+    online.close();
+    online = null;
+  }
+
+  const wasReady = onlineReady;
+  onlineReady = false;
+  onlineColor = null;
+  pendingUndo = null;
+  pendingPromotion = null;
+  confirmModal.hidden = true;
+
+  if (wasReady) {
+    connectionLost = true;
+    orientation = 'w';
+    render();
+    toast('Соперник покинул партию');
+  } else {
+    createStatusEl.textContent = 'Соперник отменил игру.';
+    joinErrorEl.textContent = 'Соперник отменил игру.';
+    render();
+  }
+}
+
+function leaveOnline() {
+  if (online) {
+    online.send({ type: 'bye' });
+    online.close();
+    online = null;
+  }
+  fullReset();
+}
+
+function fullReset() {
+  if (online) {
+    online.close();
+    online = null;
+  }
+  onlineReady = false;
+  onlineColor = null;
+  pendingUndo = null;
+  pendingPromotion = null;
+  connectionLost = false;
+  orientation = 'w';
+  confirmModal.hidden = true;
+  lobbyModal.hidden = true;
   resetState();
   render();
 }
 
-undoBtn.addEventListener('click', () => {
-  if (undoMove(state)) render();
+function handleRestartButton() {
+  if (onlineReady) {
+    leaveOnline();
+    return;
+  }
+  fullReset();
+}
+
+function handleOverlayButton() {
+  if (onlineReady && !connectionLost) {
+    leaveOnline();
+    return;
+  }
+  fullReset();
+}
+
+// ---------- Лобби ----------
+
+function toast(message) {
+  toastEl.textContent = message;
+  toastEl.hidden = false;
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.hidden = true;
+    toastTimer = null;
+  }, 3200);
+}
+
+async function copyText(text) {
+  if (!text) return false;
+
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // fallback ниже
+  }
+
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  }
+  area.remove();
+  return copied;
+}
+
+function resetLobby() {
+  inviteBox.hidden = true;
+  inviteLinkEl.value = '';
+  inviteCodeEl.value = '';
+  answerInputEl.value = '';
+  createStatusEl.textContent = '';
+  createStatusEl.classList.remove('error');
+  joinCodeEl.value = '';
+  joinAnswerBox.hidden = true;
+  answerCodeEl.value = '';
+  joinStatusEl.textContent = 'Ждём подключения…';
+  joinErrorEl.textContent = '';
+  joinGameBtn.disabled = false;
+  joinGameBtn.hidden = false;
+  joinCodeEl.readOnly = false;
+  createGameBtn.disabled = false;
+  createGameBtn.hidden = false;
+  connectAnswerBtn.disabled = false;
+}
+
+function showLobbyStep(step) {
+  lobbyStepChoose.hidden = step !== 'choose';
+  lobbyStepCreate.hidden = step !== 'create';
+  lobbyStepJoin.hidden = step !== 'join';
+}
+
+function openLobby(step = 'choose') {
+  resetLobby();
+  showLobbyStep(step);
+  lobbyModal.hidden = false;
+}
+
+function cancelLobby() {
+  if (online && !onlineReady) {
+    online.close();
+    online = null;
+    onlineColor = null;
+  }
+  lobbyModal.hidden = true;
+  render();
+}
+
+function buildInviteLink(code) {
+  return `${location.origin}${location.pathname}${location.search}#join=${code}`;
+}
+
+function extractJoinCode(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return '';
+
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('#')) {
+    const hashPart = trimmed.split('#')[1] || '';
+    const params = new URLSearchParams(hashPart);
+    const code = params.get('join');
+    if (code) return code;
+  }
+
+  const inline = trimmed.match(/[#?&]join=([0-9A-Za-z\-_]+)/);
+  return inline ? inline[1] : trimmed;
+}
+
+async function createGame() {
+  if (online) return;
+
+  const choice = document.querySelector('input[name="host-color"]:checked')?.value || 'w';
+  const color = choice === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : choice;
+
+  createGameBtn.disabled = true;
+  createStatusEl.classList.remove('error');
+  createStatusEl.textContent = 'Создаём игру…';
+  inviteBox.hidden = true;
+  leaveSent = false;
+
+  let session = null;
+  try {
+    session = new OnlineGame(networkHandlers());
+    online = session;
+    onlineColor = color;
+
+    const code = await session.createOffer(color);
+    if (online !== session) return;
+
+    inviteCodeEl.value = code;
+    inviteLinkEl.value = buildInviteLink(code);
+    inviteBox.hidden = false;
+    createGameBtn.hidden = true;
+    createStatusEl.textContent =
+      'Игра создана. Отправьте другу ссылку или код, затем вставьте его код-ответ.';
+  } catch (error) {
+    if (online === session) {
+      online = null;
+      onlineColor = null;
+    }
+    session?.close();
+    createStatusEl.textContent = `Не удалось создать игру: ${error.message}`;
+    createStatusEl.classList.add('error');
+  } finally {
+    createGameBtn.disabled = false;
+  }
+}
+
+async function connectWithAnswer() {
+  const code = answerInputEl.value.trim();
+  if (!online) {
+    createStatusEl.textContent = 'Сначала создайте игру.';
+    createStatusEl.classList.add('error');
+    return;
+  }
+  if (!code) {
+    createStatusEl.textContent = 'Вставьте код-ответ друга.';
+    createStatusEl.classList.add('error');
+    return;
+  }
+
+  connectAnswerBtn.disabled = true;
+  createStatusEl.classList.remove('error');
+  createStatusEl.textContent = 'Подключаемся…';
+
+  try {
+    await online.acceptAnswer(code);
+    createStatusEl.textContent = 'Устанавливаем соединение…';
+  } catch (error) {
+    createStatusEl.textContent = error.message;
+    createStatusEl.classList.add('error');
+  } finally {
+    connectAnswerBtn.disabled = false;
+  }
+}
+
+async function joinGame() {
+  const code = extractJoinCode(joinCodeEl.value);
+  if (!code) {
+    joinErrorEl.textContent = 'Вставьте код приглашения или ссылку.';
+    return;
+  }
+
+  if (online) {
+    online.close();
+    online = null;
+  }
+
+  joinGameBtn.disabled = true;
+  joinErrorEl.textContent = '';
+  joinAnswerBox.hidden = true;
+  joinStatusEl.textContent = 'Готовим ответ…';
+  leaveSent = false;
+
+  let session = null;
+  try {
+    session = new OnlineGame(networkHandlers());
+    online = session;
+
+    const { answerCode, hostColor } = await session.acceptOffer(code);
+    if (online !== session) return;
+
+    onlineColor = hostColor === 'w' ? 'b' : 'w';
+    orientation = onlineColor;
+
+    answerCodeEl.value = answerCode;
+    joinAnswerBox.hidden = false;
+    joinGameBtn.hidden = true;
+    joinCodeEl.readOnly = true;
+    joinStatusEl.textContent = 'Код-ответ готов. Отправьте его создателю игры.';
+
+    const copied = await copyText(answerCode);
+    toast(
+      copied
+        ? 'Код-ответ скопирован — отправьте его другу'
+        : 'Скопируйте код-ответ и отправьте его другу',
+    );
+    render();
+  } catch (error) {
+    if (online === session) {
+      online = null;
+      onlineColor = null;
+    }
+    session?.close();
+    joinErrorEl.textContent = error.message;
+  } finally {
+    joinGameBtn.disabled = false;
+  }
+}
+
+// ---------- События ----------
+
+undoBtn.addEventListener('click', requestUndo);
+restartBtn.addEventListener('click', handleRestartButton);
+overlayRestartBtn.addEventListener('click', handleOverlayButton);
+
+confirmYesBtn.addEventListener('click', acceptUndoRequest);
+confirmNoBtn.addEventListener('click', declineUndoRequest);
+
+friendBtn.addEventListener('click', () => openLobby('choose'));
+lobbyCloseBtn.addEventListener('click', cancelLobby);
+
+lobbyCreateBtn.addEventListener('click', () => showLobbyStep('create'));
+lobbyJoinBtn.addEventListener('click', () => showLobbyStep('join'));
+
+createGameBtn.addEventListener('click', createGame);
+connectAnswerBtn.addEventListener('click', connectWithAnswer);
+joinGameBtn.addEventListener('click', joinGame);
+
+document.querySelectorAll('[data-back]').forEach((button) => {
+  button.addEventListener('click', () => {
+    if (online && !onlineReady) {
+      online.close();
+      online = null;
+      onlineColor = null;
+    }
+    resetLobby();
+    showLobbyStep('choose');
+    render();
+  });
 });
 
-restartBtn.addEventListener('click', restart);
-overlayRestartBtn.addEventListener('click', restart);
+lobbyModal.addEventListener('click', async (event) => {
+  if (event.target === lobbyModal) {
+    cancelLobby();
+    return;
+  }
+
+  const copyButton = event.target.closest('[data-copy]');
+  if (!copyButton) return;
+
+  const field = document.getElementById(copyButton.dataset.copy);
+  if (!field || !field.value) return;
+
+  const copied = await copyText(field.value);
+  toast(copied ? 'Скопировано' : 'Не удалось скопировать — выделите текст вручную');
+});
 
 promotionModal.addEventListener('click', (event) => {
   if (event.target === promotionModal) cancelPromotion();
 });
 
+function notifyPeerLeaving() {
+  if (leaveSent) return;
+  leaveSent = true;
+  if (online) online.send({ type: 'bye' });
+}
+
+window.addEventListener('pagehide', notifyPeerLeaving);
+window.addEventListener('beforeunload', notifyPeerLeaving);
+
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
+    if (!confirmModal.hidden) {
+      declineUndoRequest();
+      return;
+    }
+    if (!lobbyModal.hidden) {
+      cancelLobby();
+      return;
+    }
     if (pendingPromotion) {
       cancelPromotion();
-    } else if (state.selected) {
+      return;
+    }
+    if (state.selected) {
       state.selected = null;
       render();
     }
@@ -312,8 +979,25 @@ document.addEventListener('keydown', (event) => {
 
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
     event.preventDefault();
-    if (!pendingPromotion && undoMove(state)) render();
+    if (!pendingPromotion) requestUndo();
   }
 });
 
-render();
+// ---------- Старт ----------
+
+function joinCodeFromLink() {
+  if (!location.hash.startsWith('#join=')) return '';
+  const code = location.hash.slice('#join='.length);
+  history.replaceState(null, '', location.pathname + location.search);
+  return code;
+}
+
+const linkCode = joinCodeFromLink();
+
+if (linkCode) {
+  openLobby('join');
+  joinCodeEl.value = linkCode;
+  joinGame();
+} else {
+  render();
+}

@@ -16,6 +16,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -508,4 +512,281 @@ body {
   .captured-label {
     width: 56px;
   }
+}
+
+/* ---------- Игра с другом: шапка, лобби, подтверждения ---------- */
+
+.header-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-small {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+
+.net-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #b9f18d;
+  background: #23301c;
+  border: 1px solid #3f5c2c;
+  white-space: nowrap;
+}
+
+.net-badge::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8bd450;
+  box-shadow: 0 0 8px rgba(139, 212, 80, 0.7);
+}
+
+.modal {
+  overflow-y: auto;
+}
+
+.modal-card {
+  position: relative;
+}
+
+.modal-close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.modal-close:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
+.lobby-card {
+  max-width: 540px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding: 24px 26px;
+  text-align: left;
+}
+
+.lobby-card h2 {
+  margin: 0 36px 8px 0;
+  text-align: left;
+}
+
+.lobby-note {
+  margin: 6px 0 12px;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.lobby-step > .btn {
+  width: 100%;
+}
+
+.lobby-card .btn {
+  flex: 0 0 auto;
+}
+
+.field-label {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.color-options {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 14px;
+  flex-wrap: wrap;
+}
+
+.color-option {
+  flex: 1;
+  min-width: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #3d3d55;
+  background: var(--bg-soft-2);
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.color-option:hover {
+  background: #34344c;
+}
+
+.color-option:has(input:checked) {
+  border-color: var(--accent);
+  background: #3a3320;
+}
+
+.color-option input {
+  accent-color: var(--accent);
+}
+
+.copy-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  margin-bottom: 10px;
+}
+
+.copy-row .code-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.copy-row .btn {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.code-field {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid #3d3d55;
+  background: #1b1b29;
+  color: var(--text);
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  word-break: break-all;
+}
+
+.code-field:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.code-field.single {
+  height: 38px;
+  resize: none;
+}
+
+.lobby-status {
+  min-height: 18px;
+  margin: 12px 0 0;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.lobby-status.error {
+  color: #ff9b9b;
+}
+
+.btn-ghost {
+  margin-top: 12px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-dim);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: transparent;
+}
+
+.confirm-card {
+  max-width: 420px;
+}
+
+.confirm-card h2 {
+  margin: 0 0 8px;
+}
+
+.confirm-card p {
+  color: var(--text-dim);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  z-index: 200;
+  transform: translateX(-50%);
+  max-width: min(90vw, 520px);
+  padding: 11px 18px;
+  border-radius: 10px;
+  border: 1px solid #3d3d55;
+  background: #101018;
+  color: var(--text);
+  font-size: 14px;
+  text-align: center;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+}
+
+@media (max-width: 600px) {
+  .app-header {
+    flex-direction: column;
+  }
+
+  .header-right {
+    justify-content: center;
+  }
+
+  .lobby-card {
+    padding: 20px 18px;
+  }
+
+  .color-option {
+    min-width: calc(50% - 4px);
+  }
+
+  .copy-row {
+    flex-direction: column;
+  }
+
+  .copy-row .btn {
+    width: 100%;
+  }
+}
+
+#invite-box > .btn {
+  width: 100%;
 }
