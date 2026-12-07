@@ -8,9 +8,66 @@
 </head>
 <body>
   <div class="game-container">
-    <div id="status">Ход: Белые</div>
-    <div id="board" class="board"></div>
+    <header class="app-header">
+      <h1 class="logo">Chaos <span>Chess</span></h1>
+      <div id="status" class="status" role="status" aria-live="polite">Ход: белые</div>
+    </header>
+
+    <main class="layout">
+      <section class="board-shell" aria-label="Шахматная доска">
+        <div class="rank-labels" aria-hidden="true">
+          <span>8</span><span>7</span><span>6</span><span>5</span>
+          <span>4</span><span>3</span><span>2</span><span>1</span>
+        </div>
+        <div class="board-column">
+          <div class="board-frame">
+            <div id="board" class="board" role="grid" aria-label="Шахматная доска"></div>
+            <div id="board-overlay" class="board-overlay" hidden>
+              <strong id="overlay-text"></strong>
+              <button id="overlay-restart" class="btn btn-accent" type="button">Новая игра</button>
+            </div>
+          </div>
+          <div class="file-labels" aria-hidden="true">
+            <span>a</span><span>b</span><span>c</span><span>d</span>
+            <span>e</span><span>f</span><span>g</span><span>h</span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="sidebar">
+        <section class="panel">
+          <h2>История ходов</h2>
+          <div id="move-list" class="move-list"></div>
+        </section>
+
+        <section class="panel">
+          <h2>Съеденные фигуры</h2>
+          <div class="captured-group">
+            <span class="captured-label">Белые</span>
+            <div id="captured-w" class="captured-pieces"></div>
+          </div>
+          <div class="captured-group">
+            <span class="captured-label">Чёрные</span>
+            <div id="captured-b" class="captured-pieces"></div>
+          </div>
+        </section>
+
+        <section class="controls">
+          <button id="undo" class="btn" type="button" disabled>↶ Отменить</button>
+          <button id="restart" class="btn btn-accent" type="button">Новая игра</button>
+        </section>
+      </aside>
+    </main>
   </div>
+
+  <div id="promotion-modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="promotion-title">
+      <h2 id="promotion-title">Превращение пешки</h2>
+      <p>Выберите фигуру</p>
+      <div id="promotion-options" class="promotion-options"></div>
+    </div>
+  </div>
+
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
