@@ -1,8 +1,12 @@
 // P2P-соединение через WebRTC с автоматической сигнализацией.
 //
-// Для рукопожатия (обмена SDP и ICE-кандидатами) используется публичный
-// PeerJS Cloud — бесплатно и без собственного сервера. После рукопожатия
-// ходы идут напрямую между браузерами по DataChannel.
+// Для рукопожатия (обмена SDP и ICE-кандидатами) используется сигнальный
+// сервер PeerJS: сначала свой (SIGNAL_SERVERS / ?signal=), затем публичный
+// PeerJS Cloud. После рукопожатия ходы идут напрямую между браузерами
+// по DataChannel, сигнальный сервер больше не участвует.
+//
+// Публичный PeerJS Cloud (0.peerjs.com) иногда блокируется Cloudflare (403),
+// поэтому для надёжности поднимают свой сервер: см. server/README.md.
 //
 // Создатель получает короткий код комнаты вида "w7k4m2p": первая буква —
 // цвет создателя (w/b), остальное — случайный ID. Друг открывает ссылку
@@ -15,6 +19,23 @@
 // Формат:
 //   { urls: 'turn:standard.relay.metered.ca:80', username: '...', credential: '...' }
 const TURN_SERVERS = [];
+
+// Сигнальные серверы PeerJS (нужны только для рукопожатия WebRTC).
+// Пусто — используется публичный PeerJS Cloud (0.peerjs.com), который может
+// быть недоступен из некоторых сетей. Свой сервер: см. server/README.md.
+// Адрес можно переопределить ссылкой на игру: ...?signal=wss://мой-сервер
+const SIGNAL_SERVERS = [
+  // 'wss://chaos-chess-signal.onrender.com',
+];
+
+const DEFAULT_SIGNAL = {
+  host: '0.peerjs.com',
+  port: 443,
+  path: '/',
+  secure: true,
+  key: 'peerjs',
+  label: 'PeerJS Cloud',
+};
 
 const ROOM_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 const ROOM_RANDOM_LENGTH = 6;
@@ -92,6 +113,71 @@ export function parseRoomCode(input) {
   };
 }
 
+/**
+ * Разбирает адрес сигнального сервера: wss://host:port/path.
+ * @returns {{ host: string, port: number, path: string, secure: boolean, key: string, label: string } | null}
+ */
+export function parseSignalUrl(input) {
+  const text = String(input || '').trim();
+  if (!text) return null;
+
+  let url;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `wss://${text}`);
+  } catch {
+    return null;
+  }
+
+  if (!['ws:', 'wss:', 'http:', 'https:'].includes(url.protocol)) return null;
+
+  const secure = url.protocol === 'wss:' || url.protocol === 'https:';
+  const port = url.port ? Number(url.port) : secure ? 443 : 80;
+  if (!url.hostname || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  // PeerJS-клиент склеивает путь как `${path}peerjs`, поэтому нужен завершающий '/'.
+  const trimmed = url.pathname && url.pathname !== '/' ? url.pathname.replace(/\/+$/, '') : '';
+  const path = trimmed ? `${trimmed}/` : '/';
+
+  return {
+    host: url.hostname,
+    port,
+    path,
+    secure,
+    key: url.searchParams.get('key') || 'peerjs',
+    label: `${secure ? 'wss' : 'ws'}://${url.hostname}${url.port ? `:${port}` : ''}${path}`,
+  };
+}
+
+/**
+ * Порядок попыток подключения: ?signal= из ссылки, свой список, PeerJS Cloud.
+ */
+export function signalServerCandidates(
+  search = typeof location !== 'undefined' ? location.search : '',
+) {
+  const list = [];
+  const params = new URLSearchParams(String(search || '').replace(/^\?/, ''));
+
+  for (const raw of params.getAll('signal')) {
+    const server = parseSignalUrl(raw);
+    if (server) list.push(server);
+  }
+
+  for (const raw of SIGNAL_SERVERS) {
+    const server = parseSignalUrl(raw);
+    if (server) list.push(server);
+  }
+
+  list.push({ ...DEFAULT_SIGNAL });
+
+  const seen = new Set();
+  return list.filter((server) => {
+    const id = `${server.host}:${server.port}${server.path}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
 export function isWebRtcSupported() {
   return typeof RTCPeerConnection === 'function';
 }
@@ -122,7 +208,7 @@ export class OnlineGame {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const roomId = makeRoomCode(hostColor);
       try {
-        await this.openPeer(roomId);
+        await this.connectPeer(roomId);
         if (!this.peer) throw new Error('Соединение прервано. Попробуйте ещё раз.');
         return roomId;
       } catch (error) {
@@ -141,7 +227,7 @@ export class OnlineGame {
       throw new Error('Неверный код игры. Проверьте ссылку или код.');
     }
 
-    await this.openPeer(null);
+    await this.connectPeer(null);
     if (!this.peer) throw new Error('Соединение прервано. Попробуйте ещё раз.');
 
     const conn = this.peer.connect(parsed.roomId, { reliable: true });
@@ -151,7 +237,28 @@ export class OnlineGame {
     return { hostColor: parsed.hostColor };
   }
 
-  openPeer(id) {
+  /** Пробует сигнальные серверы по очереди, пока один не ответит. */
+  async connectPeer(id) {
+    const servers = signalServerCandidates();
+    let lastError = null;
+
+    for (const server of servers) {
+      try {
+        await this.openPeer(id, server);
+        return server;
+      } catch (error) {
+        this.destroyPeer();
+        if (error && (error.type === 'unavailable-id' || error.type === 'browser-incompatible')) {
+          throw error;
+        }
+        lastError = error;
+      }
+    }
+
+    throw lastError || new Error('Не удалось подключиться к серверу подключения.');
+  }
+
+  openPeer(id, server = DEFAULT_SIGNAL) {
     const PeerCtor = getPeerCtor();
 
     return new Promise((resolve, reject) => {
@@ -167,8 +274,14 @@ export class OnlineGame {
 
       let peer;
       try {
+        this.currentServer = server;
         peer = new PeerCtor(id, {
           debug: 0,
+          host: server.host,
+          port: server.port,
+          path: server.path,
+          secure: server.secure,
+          key: server.key,
           config: { iceServers: ICE_SERVERS },
         });
       } catch (error) {
@@ -191,7 +304,7 @@ export class OnlineGame {
       peer.on('error', (error) => {
         if (this.closed || this.peer !== peer) return;
         if (!settled) {
-          finish(reject, this.describeError(error));
+          finish(reject, this.describeError(error, server));
           return;
         }
         this.handlePeerError(error);
@@ -216,7 +329,8 @@ export class OnlineGame {
       });
 
       timer = setTimeout(() => {
-        finish(reject, new Error('Сервер подключения не отвечает. Проверьте интернет.'));
+        const where = server.label ? ` (${server.label})` : '';
+        finish(reject, new Error(`Сервер подключения${where} не отвечает. Проверьте интернет.`));
       }, PEER_OPEN_TIMEOUT);
     });
   }
@@ -299,19 +413,22 @@ export class OnlineGame {
     });
   }
 
-  describeError(error) {
+  describeError(error, server) {
     const type = error && error.type;
-    const described = this.describeErrorByType(type, error);
+    const described = this.describeErrorByType(type, error, server);
     described.type = type;
     return described;
   }
 
-  describeErrorByType(type, error) {
+  describeErrorByType(type, error, server) {
     if (type === 'peer-unavailable') {
       return new Error('Игра не найдена. Проверьте код или попросите друга создать её заново.');
     }
     if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
-      return new Error('Нет связи с сервером подключения. Проверьте интернет.');
+      const where = server?.label ? ` (${server.label})` : '';
+      return new Error(
+        `Нет связи с сервером подключения${where}. Проверьте интернет или укажите другой сигнальный сервер.`,
+      );
     }
     if (type === 'browser-incompatible') {
       return new Error('Браузер не поддерживает WebRTC.');
@@ -324,7 +441,7 @@ export class OnlineGame {
     const type = error && error.type;
     // Потеря связи с сигнальным сервером не рвёт уже открытый DataChannel.
     if (type === 'peer-unavailable' || type === 'network' || type === 'socket-error') {
-      if (!this.ready) this.notifyClosed(this.describeError(error));
+      if (!this.ready) this.notifyClosed(this.describeError(error, this.currentServer));
     }
   }
 

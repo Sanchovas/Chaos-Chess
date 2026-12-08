@@ -17,7 +17,7 @@ import {
   makeMove,
   undoMove,
 } from '../js/chessRules.js';
-import { makeRoomCode, parseRoomCode } from '../js/network.js';
+import { makeRoomCode, parseRoomCode, parseSignalUrl, signalServerCandidates } from '../js/network.js';
 
 // ---------- Вспомогательные функции ----------
 
@@ -348,4 +348,66 @@ test('parseRoomCode: мусор и неверная длина отклоняю�
   assert.equal(parseRoomCode('w12345'), null);
   assert.equal(parseRoomCode('x1234567'), null);
   assert.equal(parseRoomCode('w12345678'), null);
+});
+
+test('parseSignalUrl: wss по умолчанию, порт 443, path /', () => {
+  assert.deepEqual(parseSignalUrl('wss://signal.example.com'), {
+    host: 'signal.example.com',
+    port: 443,
+    path: '/',
+    secure: true,
+    key: 'peerjs',
+    label: 'wss://signal.example.com/',
+  });
+  const bare = parseSignalUrl('signal.example.com');
+  assert.equal(bare.host, 'signal.example.com');
+  assert.equal(bare.port, 443);
+  assert.equal(bare.secure, true);
+});
+
+test('parseSignalUrl: порт, путь и ключ', () => {
+  const server = parseSignalUrl('wss://example.com:8443/myapp?key=secret');
+  assert.equal(server.port, 8443);
+  assert.equal(server.path, '/myapp/');
+  assert.equal(server.key, 'secret');
+  assert.equal(server.label, 'wss://example.com:8443/myapp/');
+
+  const http = parseSignalUrl('ws://localhost:9000/peer/');
+  assert.equal(http.secure, false);
+  assert.equal(http.port, 9000);
+  assert.equal(http.path, '/peer/');
+  assert.equal(parseSignalUrl('http://localhost:9000').port, 9000);
+});
+
+test('parseSignalUrl: мусор отклоняется', () => {
+  assert.equal(parseSignalUrl(''), null);
+  assert.equal(parseSignalUrl('   '), null);
+  assert.equal(parseSignalUrl('ftp://example.com'), null);
+  assert.equal(parseSignalUrl('wss://'), null);
+});
+
+test('signalServerCandidates: ?signal= впереди, PeerJS Cloud последним', () => {
+  const list = signalServerCandidates('?signal=wss://signal.example.com');
+  assert.equal(list.length, 2);
+  assert.equal(list[0].host, 'signal.example.com');
+  assert.equal(list[1].label, 'PeerJS Cloud');
+});
+
+test('signalServerCandidates: порядок, повторы и пустой search', () => {
+  const list = signalServerCandidates(
+    '?signal=wss://a.example.com&signal=wss://b.example.com:9443',
+  );
+  assert.deepEqual(
+    list.map((server) => server.host),
+    ['a.example.com', 'b.example.com', '0.peerjs.com'],
+  );
+
+  const deduped = signalServerCandidates('?signal=wss://0.peerjs.com');
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].host, '0.peerjs.com');
+
+  const fallback = signalServerCandidates('');
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].port, 443);
+  assert.equal(fallback[0].secure, true);
 });

@@ -7,7 +7,7 @@ import {
   findKing,
   squareName,
 } from './chessRules.js?v=4';
-import { OnlineGame, parseRoomCode } from './network.js?v=5';
+import { OnlineGame, parseRoomCode } from './network.js?v=6';
 
 const boardEl = document.getElementById('board');
 const boardArrowsEl = document.getElementById('board-arrows');

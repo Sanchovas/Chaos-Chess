@@ -56,14 +56,20 @@ class FakeConn extends Emitter {
 }
 
 class FakePeer extends Emitter {
-  constructor(id) {
+  constructor(id, options = {}) {
     super();
     this.id = id || `guest${++peerSeq}`;
+    this.options = options;
     this.destroyed = false;
     this.conns = [];
     peers.set(this.id, this);
     queueMicrotask(() => {
-      if (!this.destroyed) this.emit('open', this.id);
+      if (this.destroyed) return;
+      if (options.host === 'dead.example.com') {
+        this.emit('error', { type: 'network' });
+        return;
+      }
+      this.emit('open', this.id);
     });
   }
 
@@ -179,6 +185,25 @@ test('OnlineGame.join: несуществующая комната даёт по
     const game = new OnlineGame();
     await assert.rejects(() => game.join('wabcd23'), /не найдена/);
     game.close();
+  });
+});
+
+test('OnlineGame: недоступный сигнальный сервер пропускается', async () => {
+  await withFakePeer(async () => {
+    const previousLocation = globalThis.location;
+    globalThis.location = {
+      search: '?signal=wss://dead.example.com&signal=wss://good.example.com',
+    };
+
+    try {
+      const game = new OnlineGame();
+      const code = await game.host('w');
+      assert.match(code, /^w[a-z2-9]{6}$/);
+      assert.equal(game.currentServer.host, 'good.example.com');
+      game.close();
+    } finally {
+      globalThis.location = previousLocation;
+    }
   });
 });
 

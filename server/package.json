@@ -1,0 +1,17 @@
+{
+  "name": "chaos-chess-signal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Сигнальный сервер PeerServer для Chaos Chess (только рукопожатие WebRTC)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "peer": "^1.0.2"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
