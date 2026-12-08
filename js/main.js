@@ -344,6 +344,7 @@ function renderBoard() {
 
   boardEl.classList.toggle('reviewing', !interactive);
   boardEl.innerHTML = '';
+  cellBySquare = new Map();
 
   for (let dr = 0; dr < 8; dr += 1) {
     for (let dc = 0; dc < 8; dc += 1) {
@@ -389,6 +390,7 @@ function renderBoard() {
       cell.setAttribute('aria-label', `${square}${pieceLabel}`);
       cell.addEventListener('click', () => handleCellClick(r, c));
       boardEl.appendChild(cell);
+      cellBySquare.set(`${r},${c}`, cell);
     }
   }
 
@@ -408,10 +410,9 @@ function updateCoordinates() {
 // ---------- Стрелки и пометки на доске ----------
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-// Стиль как на chess.com: сплошная заливка, стрелки всегда зелёные, круги оранжевые.
+// Стиль как на chess.com: сплошная заливка, стрелки всегда зелёные.
 const ARROW_COLOR = '#15781b';
-const CIRCLE_COLOR = '#f2a91e';
-const CIRCLE_FILL = 'rgba(242, 169, 30, 0.34)';
+const ARROW_OPACITY = 0.68;
 // Геометрия в клетках: клетка = 1 единица viewBox.
 const ARROW_HALF_SHAFT = 0.095;
 const ARROW_HALF_HEAD = 0.235;
@@ -426,6 +427,7 @@ let pendingPress = null;
 let longPressTimer = null;
 let suppressNextClick = false;
 let suppressClickTimer = null;
+let cellBySquare = new Map();
 
 function sameSquare(a, b) {
   return Boolean(a && b && a.r === b.r && a.c === b.c);
@@ -446,37 +448,21 @@ function squareCenter(square) {
   return { x: dc + 0.5, y: dr + 0.5 };
 }
 
-function markTouchesSquare(mark, square) {
-  return sameSquare(mark.from, square) || sameSquare(mark.to, square);
-}
-
 function renderMarks() {
   boardArrowsEl.replaceChildren();
+  applyCircleMarks();
 
   const marks = boardMarks.slice();
-  if (activeMark) {
+  if (activeMark && !sameSquare(activeMark.from, activeMark.to)) {
     marks.push({
-      type: sameSquare(activeMark.from, activeMark.to) ? 'circle' : 'arrow',
+      type: 'arrow',
       from: activeMark.from,
       to: activeMark.to,
     });
   }
 
   for (const mark of marks) {
-    if (mark.type === 'circle') {
-      const center = squareCenter(mark.from);
-      boardArrowsEl.appendChild(
-        createSvgElement('circle', {
-          cx: center.x,
-          cy: center.y,
-          r: 0.42,
-          fill: CIRCLE_FILL,
-          stroke: CIRCLE_COLOR,
-          'stroke-width': 0.07,
-        }),
-      );
-      continue;
-    }
+    if (mark.type !== 'arrow') continue;
 
     const start = squareCenter(mark.from);
     const end = squareCenter(mark.to);
@@ -510,11 +496,28 @@ function renderMarks() {
       createSvgElement('path', {
         d,
         fill: ARROW_COLOR,
+        'fill-opacity': ARROW_OPACITY,
         stroke: ARROW_COLOR,
+        'stroke-opacity': ARROW_OPACITY,
         'stroke-width': 0.01,
         'stroke-linejoin': 'round',
       }),
     );
+  }
+}
+
+/** Круги живут в клетках (псевдоэлемент), поэтому их рисуем классами. */
+function applyCircleMarks() {
+  const circled = new Set();
+  for (const mark of boardMarks) {
+    if (mark.type === 'circle') circled.add(`${mark.from.r},${mark.from.c}`);
+  }
+  if (activeMark && sameSquare(activeMark.from, activeMark.to)) {
+    circled.add(`${activeMark.from.r},${activeMark.from.c}`);
+  }
+
+  for (const [key, cell] of cellBySquare) {
+    cell.classList.toggle('circled', circled.has(key));
   }
 }
 
@@ -567,26 +570,24 @@ function commitMark(mark) {
     );
     if (circleIndex !== -1) {
       boardMarks.splice(circleIndex, 1);
-      return;
+    } else {
+      boardMarks.push({ type: 'circle', from: { ...from }, to: { ...from } });
     }
-
-    if (boardMarks.some((item) => markTouchesSquare(item, from))) {
-      boardMarks = boardMarks.filter((item) => !markTouchesSquare(item, from));
-      return;
-    }
-
-    boardMarks.push({ type: 'circle', from: { ...from }, to: { ...from } });
     return;
   }
 
-  boardMarks = boardMarks.filter(
+  // Стрелка убирается только повторным рисованием точно такой же.
+  const arrowIndex = boardMarks.findIndex(
     (item) =>
-      !(
-        item.type === 'arrow' &&
-        sameSquare(item.from, from) &&
-        sameSquare(item.to, to)
-      ),
+      item.type === 'arrow' &&
+      sameSquare(item.from, from) &&
+      sameSquare(item.to, to),
   );
+  if (arrowIndex !== -1) {
+    boardMarks.splice(arrowIndex, 1);
+    return;
+  }
+
   boardMarks.push({ type: 'arrow', from: { ...from }, to: { ...to } });
 }
 
@@ -881,6 +882,9 @@ function canInteractWithBoard() {
 }
 
 function handleCellClick(r, c) {
+  // ЛКМ по пустой клетке стирает все нарисованные стрелки и круги.
+  if (!state.board[r][c] && !isReviewing()) clearBoardMarks();
+
   if (!canInteractWithBoard()) return;
 
   const piece = state.board[r][c];

@@ -22,6 +22,10 @@
   --layer-mark: 3;
   --layer-effect: 4;
   --layer-overlay: 10;
+
+  /* Круговые пометки клеток. */
+  --circle-color: #f2a91e;
+  --circle-fill: rgba(242, 169, 30, 0.26);
 }
 
 /* ---------- Темы доски ---------- */
@@ -153,6 +157,7 @@ body {
 
 .layout {
   --board-size: min(560px, 88vw, 70vh);
+  --cell-size: calc(var(--board-size) / 8);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -316,6 +321,19 @@ body {
 .cell > img {
   position: relative;
   z-index: var(--layer-piece);
+  pointer-events: none;
+}
+
+/* ---------- Круговые пометки (под фигурой) ---------- */
+
+.cell.circled::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--layer-field);
+  border-radius: 50%;
+  border: calc(var(--cell-size) * 0.07) solid var(--circle-color);
+  background: var(--circle-fill);
   pointer-events: none;
 }
 
