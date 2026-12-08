@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chaos Chess</title>
-  <link rel="stylesheet" href="style.css?v=4" />
+  <link rel="stylesheet" href="style.css?v=5" />
 </head>
 <body>
   <div class="game-container">
@@ -13,6 +13,7 @@
       <div class="header-right">
         <span id="net-badge" class="net-badge" hidden></span>
         <div id="status" class="status" role="status" aria-live="polite">Ход: белые</div>
+        <button id="draw-toggle" class="btn btn-small" type="button" aria-pressed="false" title="Рисовать стрелки: перетащите с Shift или правой кнопкой. На телефоне удерживайте клетку и потяните.">✎ Стрелки</button>
         <button id="appearance-btn" class="btn btn-small" type="button">Оформление</button>
         <button id="friend-btn" class="btn btn-small" type="button">С другом</button>
       </div>
@@ -27,6 +28,7 @@
         <div class="board-column">
           <div class="board-frame">
             <div id="board" class="board" role="grid" aria-label="Шахматная доска"></div>
+            <svg id="board-arrows" class="board-arrows" viewBox="0 0 8 8" aria-hidden="true"></svg>
             <div id="board-overlay" class="board-overlay" hidden>
               <strong id="overlay-text"></strong>
               <button id="overlay-restart" class="btn btn-accent" type="button">Новая игра</button>
@@ -163,6 +165,6 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="js/peerjs.min.js"></script>
-  <script type="module" src="js/main.js?v=5"></script>
+  <script type="module" src="js/main.js?v=6"></script>
 </body>
 </html>

@@ -206,7 +206,33 @@ body {
   border-radius: 6px;
   overflow: hidden;
   user-select: none;
+  touch-action: none;
+  -webkit-touch-callout: none;
   font-family: "Segoe UI Symbol", "Segoe UI", sans-serif;
+}
+
+.board.draw-mode {
+  cursor: crosshair;
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.board-arrows {
+  position: absolute;
+  inset: 4px;
+  z-index: 3;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.board.draw-mode .cell {
+  cursor: crosshair;
+}
+
+#draw-toggle[aria-pressed="true"] {
+  color: #1f1f2b;
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 .cell {
@@ -244,8 +270,9 @@ body {
   background: var(--check-dark);
 }
 
-.cell.selected {
-  box-shadow: inset 0 0 0 4px var(--accent);
+.cell.light.selected,
+.cell.dark.selected {
+  background: var(--accent);
 }
 
 .cell:hover {

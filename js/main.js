@@ -10,6 +10,8 @@ import {
 import { OnlineGame, parseRoomCode } from './network.js?v=5';
 
 const boardEl = document.getElementById('board');
+const boardArrowsEl = document.getElementById('board-arrows');
+const drawToggleBtn = document.getElementById('draw-toggle');
 const boardOverlayEl = document.getElementById('board-overlay');
 const overlayTextEl = document.getElementById('overlay-text');
 const overlayRestartBtn = document.getElementById('overlay-restart');
@@ -391,6 +393,7 @@ function renderBoard() {
   }
 
   updateCoordinates();
+  renderMarks();
 }
 
 function updateCoordinates() {
@@ -400,6 +403,312 @@ function updateCoordinates() {
   fileLabels.forEach((label, index) => {
     label.textContent = 'abcdefgh'[orientation === 'w' ? index : 7 - index];
   });
+}
+
+// ---------- Стрелки и пометки на доске ----------
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const MARK_COLORS = {
+  main: { line: '#37b24d', fill: 'rgba(55, 178, 77, 0.24)' },
+  alt: { line: '#f76707', fill: 'rgba(247, 103, 7, 0.24)' },
+};
+const LONG_PRESS_MS = 320;
+const LONG_PRESS_MOVE_PX = 10;
+
+let boardMarks = [];
+let drawMode = false;
+let activeMark = null;
+let pendingPress = null;
+let longPressTimer = null;
+let suppressNextClick = false;
+let suppressClickTimer = null;
+
+function sameSquare(a, b) {
+  return Boolean(a && b && a.r === b.r && a.c === b.c);
+}
+
+function createSvgElement(tag, attrs = {}) {
+  const element = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    element.setAttribute(name, String(value));
+  }
+  return element;
+}
+
+/** Центр клетки в координатах SVG (0..8) с учётом ориентации доски. */
+function squareCenter(square) {
+  const dr = orientation === 'w' ? square.r : 7 - square.r;
+  const dc = orientation === 'w' ? square.c : 7 - square.c;
+  return { x: dc + 0.5, y: dr + 0.5 };
+}
+
+function markTouchesSquare(mark, square) {
+  return sameSquare(mark.from, square) || sameSquare(mark.to, square);
+}
+
+function renderMarks() {
+  boardArrowsEl.replaceChildren();
+
+  const defs = createSvgElement('defs');
+  for (const [key, colors] of Object.entries(MARK_COLORS)) {
+    const marker = createSvgElement('marker', {
+      id: `board-arrowhead-${key}`,
+      markerWidth: 0.44,
+      markerHeight: 0.44,
+      refX: 0.44,
+      refY: 0.22,
+      orient: 'auto',
+      markerUnits: 'userSpaceOnUse',
+    });
+    marker.appendChild(
+      createSvgElement('path', { d: 'M0,0 L0.44,0.22 L0,0.44 Z', fill: colors.line }),
+    );
+    defs.appendChild(marker);
+  }
+  boardArrowsEl.appendChild(defs);
+
+  const marks = boardMarks.slice();
+  if (activeMark) {
+    marks.push({
+      type: sameSquare(activeMark.from, activeMark.to) ? 'circle' : 'arrow',
+      from: activeMark.from,
+      to: activeMark.to,
+      color: activeMark.color,
+    });
+  }
+
+  for (const mark of marks) {
+    const colors = MARK_COLORS[mark.color] || MARK_COLORS.main;
+
+    if (mark.type === 'circle') {
+      const center = squareCenter(mark.from);
+      boardArrowsEl.appendChild(
+        createSvgElement('circle', {
+          cx: center.x,
+          cy: center.y,
+          r: 0.42,
+          fill: colors.fill,
+          stroke: colors.line,
+          'stroke-width': 0.07,
+        }),
+      );
+      continue;
+    }
+
+    const start = squareCenter(mark.from);
+    const end = squareCenter(mark.to);
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const length = Math.hypot(dx, dy);
+    if (length < 0.01) continue;
+
+    const ux = dx / length;
+    const uy = dy / length;
+    const startGap = 0.1;
+    const endGap = Math.min(0.3, length * 0.3);
+    const colorKey = mark.color in MARK_COLORS ? mark.color : 'main';
+
+    boardArrowsEl.appendChild(
+      createSvgElement('line', {
+        x1: start.x + ux * startGap,
+        y1: start.y + uy * startGap,
+        x2: end.x - ux * endGap,
+        y2: end.y - uy * endGap,
+        stroke: colors.line,
+        'stroke-width': 0.13,
+        'stroke-linecap': 'round',
+        'stroke-opacity': 0.85,
+        'marker-end': `url(#board-arrowhead-${colorKey})`,
+      }),
+    );
+  }
+}
+
+/** Клетка под указателем с учётом текущей ориентации. */
+function squareFromPoint(clientX, clientY) {
+  const rect = boardEl.getBoundingClientRect();
+  const size = boardEl.clientWidth;
+  if (!size) return null;
+
+  const x = clientX - rect.left - boardEl.clientLeft;
+  const y = clientY - rect.top - boardEl.clientTop;
+  if (x < 0 || y < 0 || x >= size || y >= size) return null;
+
+  const dc = Math.min(7, Math.floor((x / size) * 8));
+  const dr = Math.min(7, Math.floor((y / size) * 8));
+  return {
+    r: orientation === 'w' ? dr : 7 - dr,
+    c: orientation === 'w' ? dc : 7 - dc,
+  };
+}
+
+function beginMark(square, color, pointerId) {
+  activeMark = { from: { ...square }, to: { ...square }, color, pointerId };
+  renderMarks();
+}
+
+function clearPendingPress() {
+  pendingPress = null;
+  if (longPressTimer !== null) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+}
+
+function suppressBoardClick() {
+  suppressNextClick = true;
+  if (suppressClickTimer !== null) clearTimeout(suppressClickTimer);
+  suppressClickTimer = setTimeout(() => {
+    suppressNextClick = false;
+    suppressClickTimer = null;
+  }, 350);
+}
+
+function commitMark(mark) {
+  const { from, to, color } = mark;
+
+  if (sameSquare(from, to)) {
+    const circleIndex = boardMarks.findIndex(
+      (item) => item.type === 'circle' && sameSquare(item.from, from),
+    );
+    if (circleIndex !== -1) {
+      boardMarks.splice(circleIndex, 1);
+      return;
+    }
+
+    if (boardMarks.some((item) => markTouchesSquare(item, from))) {
+      boardMarks = boardMarks.filter((item) => !markTouchesSquare(item, from));
+      return;
+    }
+
+    boardMarks.push({ type: 'circle', from: { ...from }, to: { ...from }, color });
+    return;
+  }
+
+  boardMarks = boardMarks.filter(
+    (item) =>
+      !(
+        item.type === 'arrow' &&
+        sameSquare(item.from, from) &&
+        sameSquare(item.to, to)
+      ),
+  );
+  boardMarks.push({ type: 'arrow', from: { ...from }, to: { ...to }, color });
+}
+
+function startPointerMark(event, square, color) {
+  beginMark(square, color, event.pointerId);
+  try {
+    boardEl.setPointerCapture(event.pointerId);
+  } catch {
+    // Некоторые браузеры не дают захватить указатель — рисование продолжит работать.
+  }
+  event.preventDefault();
+}
+
+function handleBoardPointerDown(event) {
+  if (event.button !== 0 && event.button !== 2) return;
+
+  const square = squareFromPoint(event.clientX, event.clientY);
+  if (!square) return;
+
+  if (event.pointerType === 'mouse') {
+    const wantsMark =
+      event.button === 2 || event.shiftKey || (event.button === 0 && drawMode);
+    if (!wantsMark) return;
+    startPointerMark(event, square, event.button === 2 ? 'alt' : 'main');
+    return;
+  }
+
+  if (drawMode) {
+    startPointerMark(event, square, 'main');
+    return;
+  }
+
+  clearPendingPress();
+  const pointerId = event.pointerId;
+  pendingPress = { pointerId, square, x: event.clientX, y: event.clientY };
+
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    if (!pendingPress || pendingPress.pointerId !== pointerId) return;
+
+    const press = pendingPress;
+    pendingPress = null;
+    beginMark(press.square, 'main', pointerId);
+    try {
+      boardEl.setPointerCapture(pointerId);
+    } catch {
+      // См. комментарий выше.
+    }
+    suppressBoardClick();
+    if (typeof navigator.vibrate === 'function') navigator.vibrate(8);
+  }, LONG_PRESS_MS);
+}
+
+function handleBoardPointerMove(event) {
+  if (pendingPress && pendingPress.pointerId === event.pointerId) {
+    const dx = event.clientX - pendingPress.x;
+    const dy = event.clientY - pendingPress.y;
+    if (Math.hypot(dx, dy) > LONG_PRESS_MOVE_PX) clearPendingPress();
+    return;
+  }
+
+  if (!activeMark || activeMark.pointerId !== event.pointerId) return;
+  event.preventDefault();
+
+  const square = squareFromPoint(event.clientX, event.clientY);
+  if (!square || sameSquare(activeMark.to, square)) return;
+
+  activeMark.to = square;
+  renderMarks();
+}
+
+function handleBoardPointerUp(event) {
+  if (pendingPress && pendingPress.pointerId === event.pointerId) {
+    clearPendingPress();
+    return;
+  }
+
+  if (!activeMark || activeMark.pointerId !== event.pointerId) return;
+
+  const mark = activeMark;
+  activeMark = null;
+  commitMark(mark);
+  if (mark.color !== 'alt') suppressBoardClick();
+  renderMarks();
+}
+
+function handleBoardPointerCancel(event) {
+  if (pendingPress && pendingPress.pointerId === event.pointerId) clearPendingPress();
+  if (!activeMark || activeMark.pointerId !== event.pointerId) return;
+
+  activeMark = null;
+  renderMarks();
+}
+
+function clearBoardMarks() {
+  if (!boardMarks.length && !activeMark && !pendingPress) return;
+
+  boardMarks = [];
+  activeMark = null;
+  clearPendingPress();
+  renderMarks();
+}
+
+function toggleDrawMode() {
+  drawMode = !drawMode;
+
+  if (drawMode) {
+    toast('Рисование: потяните по доске. Коснитесь клетки — пометка.');
+  } else {
+    clearPendingPress();
+    activeMark = null;
+    renderMarks();
+  }
+
+  boardEl.classList.toggle('draw-mode', drawMode);
+  drawToggleBtn.setAttribute('aria-pressed', String(drawMode));
 }
 
 function renderStatus() {
@@ -620,6 +929,7 @@ function commitMove(from, to, promotionType = 'Q') {
   const result = makeMove(state, from, to, promotionType);
   if (!result) return;
 
+  clearBoardMarks();
   reviewPly = null;
 
   if (onlineReady && online) {
@@ -707,6 +1017,7 @@ function requestUndo() {
 
   if (undoMove(state)) {
     reviewPly = null;
+    clearBoardMarks();
     render();
   }
 }
@@ -719,6 +1030,7 @@ function acceptUndoRequest() {
   confirmModal.hidden = true;
   reviewPly = null;
   undoMove(state);
+  clearBoardMarks();
   render();
   toast('Ход отменён');
 }
@@ -764,6 +1076,7 @@ function onUndoAccept() {
   pendingUndo = null;
   reviewPly = null;
   undoMove(state);
+  clearBoardMarks();
   render();
   toast('Соперник разрешил отмену хода');
 }
@@ -799,6 +1112,7 @@ function handleConnected() {
   orientation = onlineColor === 'b' ? 'b' : 'w';
   reviewPly = null;
   resetState();
+  clearBoardMarks();
   render();
 
   toast(
@@ -872,6 +1186,7 @@ function applyRemoteMove(message) {
   pendingPromotion = null;
   // Если игрок просматривал историю, возвращаем его к актуальной позиции.
   reviewPly = null;
+  clearBoardMarks();
   render();
 }
 
@@ -925,6 +1240,7 @@ function fullReset() {
   lobbyModal.hidden = true;
   reviewPly = null;
   resetState();
+  clearBoardMarks();
   render();
 }
 
@@ -1110,6 +1426,30 @@ async function joinGame() {
 
 // ---------- События ----------
 
+boardEl.addEventListener('pointerdown', handleBoardPointerDown);
+boardEl.addEventListener('pointermove', handleBoardPointerMove);
+boardEl.addEventListener('pointerup', handleBoardPointerUp);
+boardEl.addEventListener('pointercancel', handleBoardPointerCancel);
+window.addEventListener('pointerup', handleBoardPointerUp);
+window.addEventListener('pointercancel', handleBoardPointerCancel);
+boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
+boardEl.addEventListener('dragstart', (event) => event.preventDefault());
+boardEl.addEventListener(
+  'click',
+  (event) => {
+    if (!suppressNextClick) return;
+    suppressNextClick = false;
+    if (suppressClickTimer !== null) {
+      clearTimeout(suppressClickTimer);
+      suppressClickTimer = null;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  },
+  true,
+);
+drawToggleBtn.addEventListener('click', toggleDrawMode);
+
 undoBtn.addEventListener('click', requestUndo);
 restartBtn.addEventListener('click', handleRestartButton);
 overlayRestartBtn.addEventListener('click', handleOverlayButton);
@@ -1210,6 +1550,10 @@ document.addEventListener('keydown', (event) => {
     }
     if (pendingPromotion) {
       cancelPromotion();
+      return;
+    }
+    if (boardMarks.length || activeMark) {
+      clearBoardMarks();
       return;
     }
     if (isReviewing()) {
