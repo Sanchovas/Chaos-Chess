@@ -408,10 +408,14 @@ function updateCoordinates() {
 // ---------- Стрелки и пометки на доске ----------
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const MARK_COLORS = {
-  main: { line: '#37b24d', fill: 'rgba(55, 178, 77, 0.24)' },
-  alt: { line: '#f76707', fill: 'rgba(247, 103, 7, 0.24)' },
-};
+// Стиль как на chess.com: сплошная заливка, стрелки всегда зелёные, круги оранжевые.
+const ARROW_COLOR = '#15781b';
+const CIRCLE_COLOR = '#f2a91e';
+const CIRCLE_FILL = 'rgba(242, 169, 30, 0.34)';
+// Геометрия в клетках: клетка = 1 единица viewBox.
+const ARROW_HALF_SHAFT = 0.095;
+const ARROW_HALF_HEAD = 0.235;
+const ARROW_HEAD_LENGTH = 0.42;
 const LONG_PRESS_MS = 320;
 const LONG_PRESS_MOVE_PX = 10;
 
@@ -449,37 +453,16 @@ function markTouchesSquare(mark, square) {
 function renderMarks() {
   boardArrowsEl.replaceChildren();
 
-  const defs = createSvgElement('defs');
-  for (const [key, colors] of Object.entries(MARK_COLORS)) {
-    const marker = createSvgElement('marker', {
-      id: `board-arrowhead-${key}`,
-      markerWidth: 0.44,
-      markerHeight: 0.44,
-      refX: 0.44,
-      refY: 0.22,
-      orient: 'auto',
-      markerUnits: 'userSpaceOnUse',
-    });
-    marker.appendChild(
-      createSvgElement('path', { d: 'M0,0 L0.44,0.22 L0,0.44 Z', fill: colors.line }),
-    );
-    defs.appendChild(marker);
-  }
-  boardArrowsEl.appendChild(defs);
-
   const marks = boardMarks.slice();
   if (activeMark) {
     marks.push({
       type: sameSquare(activeMark.from, activeMark.to) ? 'circle' : 'arrow',
       from: activeMark.from,
       to: activeMark.to,
-      color: activeMark.color,
     });
   }
 
   for (const mark of marks) {
-    const colors = MARK_COLORS[mark.color] || MARK_COLORS.main;
-
     if (mark.type === 'circle') {
       const center = squareCenter(mark.from);
       boardArrowsEl.appendChild(
@@ -487,8 +470,8 @@ function renderMarks() {
           cx: center.x,
           cy: center.y,
           r: 0.42,
-          fill: colors.fill,
-          stroke: colors.line,
+          fill: CIRCLE_FILL,
+          stroke: CIRCLE_COLOR,
           'stroke-width': 0.07,
         }),
       );
@@ -504,21 +487,32 @@ function renderMarks() {
 
     const ux = dx / length;
     const uy = dy / length;
-    const startGap = 0.1;
-    const endGap = Math.min(0.3, length * 0.3);
-    const colorKey = mark.color in MARK_COLORS ? mark.color : 'main';
+    const px = -uy;
+    const py = ux;
+    const headLength = Math.min(ARROW_HEAD_LENGTH, length * 0.55);
+    const neckX = end.x - ux * headLength;
+    const neckY = end.y - uy * headLength;
+    const at = (x, y) => `${x.toFixed(3)} ${y.toFixed(3)}`;
+
+    // Хвост — ровно в центре исходной клетки, остриё — ровно в центре целевой.
+    const d = [
+      `M ${at(start.x + px * ARROW_HALF_SHAFT, start.y + py * ARROW_HALF_SHAFT)}`,
+      `L ${at(neckX + px * ARROW_HALF_SHAFT, neckY + py * ARROW_HALF_SHAFT)}`,
+      `L ${at(neckX + px * ARROW_HALF_HEAD, neckY + py * ARROW_HALF_HEAD)}`,
+      `L ${at(end.x, end.y)}`,
+      `L ${at(neckX - px * ARROW_HALF_HEAD, neckY - py * ARROW_HALF_HEAD)}`,
+      `L ${at(neckX - px * ARROW_HALF_SHAFT, neckY - py * ARROW_HALF_SHAFT)}`,
+      `L ${at(start.x - px * ARROW_HALF_SHAFT, start.y - py * ARROW_HALF_SHAFT)}`,
+      'Z',
+    ].join(' ');
 
     boardArrowsEl.appendChild(
-      createSvgElement('line', {
-        x1: start.x + ux * startGap,
-        y1: start.y + uy * startGap,
-        x2: end.x - ux * endGap,
-        y2: end.y - uy * endGap,
-        stroke: colors.line,
-        'stroke-width': 0.13,
-        'stroke-linecap': 'round',
-        'stroke-opacity': 0.85,
-        'marker-end': `url(#board-arrowhead-${colorKey})`,
+      createSvgElement('path', {
+        d,
+        fill: ARROW_COLOR,
+        stroke: ARROW_COLOR,
+        'stroke-width': 0.01,
+        'stroke-linejoin': 'round',
       }),
     );
   }
@@ -542,8 +536,8 @@ function squareFromPoint(clientX, clientY) {
   };
 }
 
-function beginMark(square, color, pointerId) {
-  activeMark = { from: { ...square }, to: { ...square }, color, pointerId };
+function beginMark(square, pointerId) {
+  activeMark = { from: { ...square }, to: { ...square }, pointerId };
   renderMarks();
 }
 
@@ -565,7 +559,7 @@ function suppressBoardClick() {
 }
 
 function commitMark(mark) {
-  const { from, to, color } = mark;
+  const { from, to } = mark;
 
   if (sameSquare(from, to)) {
     const circleIndex = boardMarks.findIndex(
@@ -581,7 +575,7 @@ function commitMark(mark) {
       return;
     }
 
-    boardMarks.push({ type: 'circle', from: { ...from }, to: { ...from }, color });
+    boardMarks.push({ type: 'circle', from: { ...from }, to: { ...from } });
     return;
   }
 
@@ -593,11 +587,11 @@ function commitMark(mark) {
         sameSquare(item.to, to)
       ),
   );
-  boardMarks.push({ type: 'arrow', from: { ...from }, to: { ...to }, color });
+  boardMarks.push({ type: 'arrow', from: { ...from }, to: { ...to } });
 }
 
-function startPointerMark(event, square, color) {
-  beginMark(square, color, event.pointerId);
+function startPointerMark(event, square) {
+  beginMark(square, event.pointerId);
   try {
     boardEl.setPointerCapture(event.pointerId);
   } catch {
@@ -616,12 +610,12 @@ function handleBoardPointerDown(event) {
     const wantsMark =
       event.button === 2 || event.shiftKey || (event.button === 0 && drawMode);
     if (!wantsMark) return;
-    startPointerMark(event, square, event.button === 2 ? 'alt' : 'main');
+    startPointerMark(event, square);
     return;
   }
 
   if (drawMode) {
-    startPointerMark(event, square, 'main');
+    startPointerMark(event, square);
     return;
   }
 
@@ -635,7 +629,7 @@ function handleBoardPointerDown(event) {
 
     const press = pendingPress;
     pendingPress = null;
-    beginMark(press.square, 'main', pointerId);
+    beginMark(press.square, pointerId);
     try {
       boardEl.setPointerCapture(pointerId);
     } catch {
@@ -675,7 +669,8 @@ function handleBoardPointerUp(event) {
   const mark = activeMark;
   activeMark = null;
   commitMark(mark);
-  if (mark.color !== 'alt') suppressBoardClick();
+  // Правый клик не порождает click, поэтому подавляем только остальные.
+  if (event.button !== 2) suppressBoardClick();
   renderMarks();
 }
 

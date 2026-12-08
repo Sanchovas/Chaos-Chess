@@ -15,6 +15,13 @@
   --board-border: #14141f;
   --move-mark: rgba(20, 20, 30, 0.35);
   --capture-mark: rgba(20, 20, 30, 0.35);
+
+  /* Слои доски: поле → фигуры → стрелки → эффекты спецдействий. */
+  --layer-field: 1;
+  --layer-piece: 2;
+  --layer-mark: 3;
+  --layer-effect: 4;
+  --layer-overlay: 10;
 }
 
 /* ---------- Темы доски ---------- */
@@ -197,6 +204,8 @@ body {
 }
 
 .board {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   height: 100%;
   display: grid;
@@ -220,7 +229,7 @@ body {
 .board-arrows {
   position: absolute;
   inset: 4px;
-  z-index: 3;
+  z-index: var(--layer-mark);
   pointer-events: none;
   overflow: visible;
 }
@@ -283,6 +292,7 @@ body {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: var(--layer-field);
   margin: auto;
   width: 26%;
   height: 26%;
@@ -294,6 +304,7 @@ body {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: var(--layer-field);
   margin: auto;
   width: 84%;
   height: 84%;
@@ -304,7 +315,7 @@ body {
 .cell > span,
 .cell > img {
   position: relative;
-  z-index: 1;
+  z-index: var(--layer-piece);
   pointer-events: none;
 }
 
@@ -502,7 +513,7 @@ html[data-piece-set="rhosgfx"] {
 .board-overlay {
   position: absolute;
   inset: 0;
-  z-index: 10;
+  z-index: var(--layer-overlay);
   display: flex;
   flex-direction: column;
   align-items: center;
