@@ -7,7 +7,7 @@ import {
   findKing,
   squareName,
 } from './chessRules.js?v=4';
-import { OnlineGame } from './network.js?v=4';
+import { OnlineGame, parseRoomCode } from './network.js?v=5';
 
 const boardEl = document.getElementById('board');
 const boardOverlayEl = document.getElementById('board-overlay');
@@ -49,13 +49,9 @@ const createGameBtn = document.getElementById('create-game');
 const inviteBox = document.getElementById('invite-box');
 const inviteLinkEl = document.getElementById('invite-link');
 const inviteCodeEl = document.getElementById('invite-code');
-const answerInputEl = document.getElementById('answer-input');
-const connectAnswerBtn = document.getElementById('connect-answer');
 const createStatusEl = document.getElementById('create-status');
 const joinCodeEl = document.getElementById('join-code');
 const joinGameBtn = document.getElementById('join-game');
-const joinAnswerBox = document.getElementById('join-answer-box');
-const answerCodeEl = document.getElementById('answer-code');
 const joinStatusEl = document.getElementById('join-status');
 const joinErrorEl = document.getElementById('join-error');
 const toastEl = document.getElementById('toast');
@@ -991,20 +987,16 @@ function resetLobby() {
   inviteBox.hidden = true;
   inviteLinkEl.value = '';
   inviteCodeEl.value = '';
-  answerInputEl.value = '';
   createStatusEl.textContent = '';
   createStatusEl.classList.remove('error');
   joinCodeEl.value = '';
-  joinAnswerBox.hidden = true;
-  answerCodeEl.value = '';
-  joinStatusEl.textContent = 'Ждём подключения…';
+  joinStatusEl.textContent = '';
   joinErrorEl.textContent = '';
   joinGameBtn.disabled = false;
   joinGameBtn.hidden = false;
   joinCodeEl.readOnly = false;
   createGameBtn.disabled = false;
   createGameBtn.hidden = false;
-  connectAnswerBtn.disabled = false;
 }
 
 function showLobbyStep(step) {
@@ -1033,21 +1025,6 @@ function buildInviteLink(code) {
   return `${location.origin}${location.pathname}${location.search}#join=${code}`;
 }
 
-function extractJoinCode(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return '';
-
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('#')) {
-    const hashPart = trimmed.split('#')[1] || '';
-    const params = new URLSearchParams(hashPart);
-    const code = params.get('join');
-    if (code) return code;
-  }
-
-  const inline = trimmed.match(/[#?&]join=([0-9A-Za-z\-_]+)/);
-  return inline ? inline[1] : trimmed;
-}
-
 async function createGame() {
   if (online) return;
 
@@ -1066,7 +1043,7 @@ async function createGame() {
     online = session;
     onlineColor = color;
 
-    const code = await session.createOffer(color);
+    const code = await session.host(color);
     if (online !== session) return;
 
     inviteCodeEl.value = code;
@@ -1074,7 +1051,7 @@ async function createGame() {
     inviteBox.hidden = false;
     createGameBtn.hidden = true;
     createStatusEl.textContent =
-      'Игра создана. Отправьте другу ссылку или код, затем вставьте его код-ответ.';
+      'Игра создана. Отправьте другу ссылку или код — подключение начнётся автоматически.';
   } catch (error) {
     if (online === session) {
       online = null;
@@ -1088,38 +1065,10 @@ async function createGame() {
   }
 }
 
-async function connectWithAnswer() {
-  const code = answerInputEl.value.trim();
-  if (!online) {
-    createStatusEl.textContent = 'Сначала создайте игру.';
-    createStatusEl.classList.add('error');
-    return;
-  }
-  if (!code) {
-    createStatusEl.textContent = 'Вставьте код-ответ друга.';
-    createStatusEl.classList.add('error');
-    return;
-  }
-
-  connectAnswerBtn.disabled = true;
-  createStatusEl.classList.remove('error');
-  createStatusEl.textContent = 'Подключаемся…';
-
-  try {
-    await online.acceptAnswer(code);
-    createStatusEl.textContent = 'Устанавливаем соединение…';
-  } catch (error) {
-    createStatusEl.textContent = error.message;
-    createStatusEl.classList.add('error');
-  } finally {
-    connectAnswerBtn.disabled = false;
-  }
-}
-
 async function joinGame() {
-  const code = extractJoinCode(joinCodeEl.value);
-  if (!code) {
-    joinErrorEl.textContent = 'Вставьте код приглашения или ссылку.';
+  const parsed = parseRoomCode(joinCodeEl.value);
+  if (!parsed) {
+    joinErrorEl.textContent = 'Неверный код. Вставьте ссылку или код вида w7k4m2p.';
     return;
   }
 
@@ -1130,40 +1079,29 @@ async function joinGame() {
 
   joinGameBtn.disabled = true;
   joinErrorEl.textContent = '';
-  joinAnswerBox.hidden = true;
-  joinStatusEl.textContent = 'Готовим ответ…';
+  joinStatusEl.textContent = 'Подключаемся к игре…';
   leaveSent = false;
 
   let session = null;
   try {
     session = new OnlineGame(networkHandlers());
     online = session;
-
-    const { answerCode, hostColor } = await session.acceptOffer(code);
-    if (online !== session) return;
-
-    onlineColor = hostColor === 'w' ? 'b' : 'w';
+    onlineColor = parsed.hostColor === 'w' ? 'b' : 'w';
     orientation = onlineColor;
 
-    answerCodeEl.value = answerCode;
-    joinAnswerBox.hidden = false;
+    await session.join(parsed.code);
+    if (online !== session) return;
+
     joinGameBtn.hidden = true;
     joinCodeEl.readOnly = true;
-    joinStatusEl.textContent = 'Код-ответ готов. Отправьте его создателю игры.';
-
-    const copied = await copyText(answerCode);
-    toast(
-      copied
-        ? 'Код-ответ скопирован — отправьте его другу'
-        : 'Скопируйте код-ответ и отправьте его другу',
-    );
-    render();
+    joinStatusEl.textContent = 'Соединение установлено.';
   } catch (error) {
     if (online === session) {
       online = null;
       onlineColor = null;
     }
     session?.close();
+    joinStatusEl.textContent = '';
     joinErrorEl.textContent = error.message;
   } finally {
     joinGameBtn.disabled = false;
@@ -1204,7 +1142,6 @@ lobbyCreateBtn.addEventListener('click', () => showLobbyStep('create'));
 lobbyJoinBtn.addEventListener('click', () => showLobbyStep('join'));
 
 createGameBtn.addEventListener('click', createGame);
-connectAnswerBtn.addEventListener('click', connectWithAnswer);
 joinGameBtn.addEventListener('click', joinGame);
 
 document.querySelectorAll('[data-back]').forEach((button) => {

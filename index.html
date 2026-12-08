@@ -84,7 +84,7 @@
     <div class="modal-card lobby-card" role="dialog" aria-modal="true" aria-labelledby="lobby-title">
       <button id="lobby-close" class="modal-close" type="button" aria-label="Закрыть">×</button>
       <h2 id="lobby-title">Игра с другом</h2>
-      <p class="lobby-note">Прямое соединение между браузерами (P2P), без сервера.</p>
+      <p class="lobby-note">Прямое соединение между браузерами (P2P). Сервер нужен только для автоматического знакомства игроков.</p>
 
       <div id="lobby-step-choose" class="lobby-step">
         <button id="lobby-create" class="btn btn-accent" type="button">Создать игру</button>
@@ -113,11 +113,7 @@
             <button class="btn btn-copy" type="button" data-copy="invite-code">Копировать</button>
           </div>
 
-          <p class="lobby-note">Отправьте другу ссылку или код. Когда друг пришлёт код-ответ, вставьте его ниже.</p>
-
-          <p class="field-label">Код-ответ друга</p>
-          <textarea id="answer-input" class="code-field" rows="3" placeholder="Вставьте код-ответ"></textarea>
-          <button id="connect-answer" class="btn btn-accent" type="button">Подключиться</button>
+          <p class="lobby-note">Отправьте другу ссылку или код. Соединение установится автоматически, когда друг присоединится.</p>
         </div>
 
         <p id="create-status" class="lobby-status" role="status"></p>
@@ -129,15 +125,7 @@
         <textarea id="join-code" class="code-field" rows="3" placeholder="Вставьте код приглашения или ссылку"></textarea>
         <button id="join-game" class="btn btn-accent" type="button">Присоединиться</button>
 
-        <div id="join-answer-box" hidden>
-          <p class="lobby-note">Отправьте этот код-ответ создателю игры:</p>
-          <div class="copy-row">
-            <textarea id="answer-code" class="code-field" rows="3" readonly></textarea>
-            <button class="btn btn-copy" type="button" data-copy="answer-code">Копировать</button>
-          </div>
-          <p id="join-status" class="lobby-status" role="status">Ждём подключения…</p>
-        </div>
-
+        <p id="join-status" class="lobby-status" role="status"></p>
         <p id="join-error" class="lobby-status error" role="alert"></p>
         <button class="btn btn-ghost lobby-back" type="button" data-back>← Назад</button>
       </div>
@@ -174,6 +162,7 @@
 
   <div id="toast" class="toast" hidden></div>
 
-  <script type="module" src="js/main.js?v=4"></script>
+  <script src="js/peerjs.min.js"></script>
+  <script type="module" src="js/main.js?v=5"></script>
 </body>
 </html>

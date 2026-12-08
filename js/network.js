@@ -1,112 +1,95 @@
-// Прямое P2P-соединение через WebRTC — без собственного сервера.
+// P2P-соединение через WebRTC с автоматической сигнализацией.
 //
-// Сигнализация (обмен SDP и ICE-кандидатами) выполняется вручную:
-//   1. Создатель игры получает код приглашения (offer) и отправляет другу.
-//   2. Друг вставляет код, получает код-ответ (answer) и отправляет обратно.
-//   3. Создатель вставляет код-ответ — устанавливается прямое соединение.
+// Для рукопожатия (обмена SDP и ICE-кандидатами) используется публичный
+// PeerJS Cloud — бесплатно и без собственного сервера. После рукопожатия
+// ходы идут напрямую между браузерами по DataChannel.
 //
-// После этого ходы идут напрямую между браузерами по DataChannel.
+// Создатель получает короткий код комнаты вида "w7k4m2p": первая буква —
+// цвет создателя (w/b), остальное — случайный ID. Друг открывает ссылку
+// или вводит код, и соединение устанавливается автоматически.
+//
+// STUN помогает браузерам узнать внешний адрес и обычно достаточен для
+// домашних сетей. Для строгого NAT (мобильный интернет, корпоративный Wi-Fi,
+// некоторые провайдеры) нужен TURN-ретранслятор. Бесплатные 20 ГБ/мес даёт
+// Metered Open Relay: создайте там credential и вставьте его в TURN_SERVERS.
+// Формат:
+//   { urls: 'turn:standard.relay.metered.ca:80', username: '...', credential: '...' }
+const TURN_SERVERS = [];
 
-const SIGNAL_VERSION = 1;
+const ROOM_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+const ROOM_RANDOM_LENGTH = 6;
+const PEER_OPEN_TIMEOUT = 25000;
+const CONNECT_TIMEOUT = 25000;
 
 const ICE_SERVERS = [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  {
+    urls: [
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun.cloudflare.com:3478',
+    ],
+  },
+  ...TURN_SERVERS,
 ];
 
-function bytesToBase64Url(bytes) {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+function getPeerCtor() {
+  const PeerCtor = globalThis.Peer;
+  if (typeof PeerCtor !== 'function') {
+    throw new Error('Библиотека PeerJS не загружена. Обновите страницу.');
   }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return PeerCtor;
 }
 
-function base64UrlToBytes(text) {
-  const base64 = text.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+/**
+ * Генерирует код комнаты. Первый символ — цвет создателя ('w' или 'b').
+ * @param {'w'|'b'} hostColor
+ * @param {() => number} random
+ */
+export function makeRoomCode(hostColor, random = Math.random) {
+  let suffix = '';
+  for (let i = 0; i < ROOM_RANDOM_LENGTH; i += 1) {
+    const value = Number(random());
+    const index = Number.isFinite(value)
+      ? Math.min(ROOM_ALPHABET.length - 1, Math.max(0, Math.floor(value * ROOM_ALPHABET.length)))
+      : 0;
+    suffix += ROOM_ALPHABET[index];
+  }
+  return `${hostColor === 'b' ? 'b' : 'w'}${suffix}`;
 }
 
-async function gzip(bytes) {
-  if (typeof CompressionStream !== 'function') return null;
-  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
+/**
+ * Разбирает код комнаты, ссылку с #join=... или ?join=...
+ * @returns {{ code: string, roomId: string, hostColor: 'w'|'b' } | null}
+ */
+export function parseRoomCode(input) {
+  const text = String(input || '').trim();
+  if (!text) return null;
 
-async function gunzip(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
+  let candidate = text;
 
-/** Кодирует данные сигнализации в короткий URL-безопасный код. */
-export async function encodeSignal(payload) {
-  const bytes = new TextEncoder().encode(JSON.stringify({ v: SIGNAL_VERSION, ...payload }));
-  const compressed = await gzip(bytes);
-  if (compressed) return `1${bytesToBase64Url(compressed)}`;
-  return `0${bytesToBase64Url(bytes)}`;
-}
-
-/** Декодирует код приглашения или код-ответ. */
-export async function decodeSignal(code) {
-  const text = String(code || '').trim();
-  if (text.length < 2) throw new Error('Код пустой или слишком короткий.');
-
-  const prefix = text[0];
-  if (prefix !== '0' && prefix !== '1') {
-    throw new Error('Неизвестный формат кода. Скопируйте его целиком.');
+  if (!/^[wb][a-z0-9]{6}$/i.test(text)) {
+    const hashPart = text.includes('#') ? text.split('#')[1] : '';
+    const queryPart = text.includes('?') ? text.slice(text.indexOf('?') + 1).split('#')[0] : '';
+    const fromHash = hashPart ? new URLSearchParams(hashPart).get('join') : null;
+    const fromQuery = queryPart ? new URLSearchParams(queryPart).get('join') : null;
+    if (fromHash) {
+      candidate = fromHash;
+    } else if (fromQuery) {
+      candidate = fromQuery;
+    } else {
+      const inline = text.match(/[#?&]join=([0-9A-Za-z_-]+)/);
+      if (inline) candidate = inline[1];
+    }
   }
 
-  let bytes;
-  try {
-    bytes = base64UrlToBytes(text.slice(1));
-  } catch {
-    throw new Error('Код повреждён. Скопируйте его целиком.');
-  }
+  const code = candidate.replace(/\s+/g, '').toLowerCase();
+  if (!/^[wb][a-z0-9]{6}$/.test(code)) return null;
 
-  let jsonBytes;
-  try {
-    jsonBytes = prefix === '1' ? await gunzip(bytes) : bytes;
-  } catch {
-    throw new Error('Не удалось распаковать код.');
-  }
-
-  let data;
-  try {
-    data = JSON.parse(new TextDecoder().decode(jsonBytes));
-  } catch {
-    throw new Error('Не удалось прочитать код.');
-  }
-
-  if (!data || data.v !== SIGNAL_VERSION) {
-    throw new Error('Код создан в несовместимой версии игры.');
-  }
-
-  return data;
-}
-
-function waitForIceGathering(pc, timeoutMs = 8000) {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
-
-  return new Promise((resolve) => {
-    let timer = null;
-
-    const finish = () => {
-      pc.removeEventListener('icegatheringstatechange', check);
-      if (timer !== null) clearTimeout(timer);
-      resolve();
-    };
-
-    const check = () => {
-      if (pc.iceGatheringState === 'complete') finish();
-    };
-
-    pc.addEventListener('icegatheringstatechange', check);
-    timer = setTimeout(finish, timeoutMs);
-  });
+  return {
+    code,
+    roomId: code,
+    hostColor: code[0] === 'b' ? 'b' : 'w',
+  };
 }
 
 export function isWebRtcSupported() {
@@ -115,9 +98,9 @@ export function isWebRtcSupported() {
 
 /**
  * Одна P2P-сессия. Обработчики:
- *   onOpen()          — DataChannel открыт;
+ *   onOpen()           — DataChannel открыт;
  *   onMessage(message) — пришло сообщение;
- *   onClose()         — соединение потеряно.
+ *   onClose()          — соединение потеряно.
  */
 export class OnlineGame {
   constructor(handlers = {}) {
@@ -127,174 +110,286 @@ export class OnlineGame {
 
     this.handlers = handlers;
     this.closed = false;
-    this.channel = null;
-    this.disconnectTimer = null;
-    this.pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-
-    this.pc.ondatachannel = (event) => this.attachChannel(event.channel);
-
-    this.pc.onconnectionstatechange = () => this.evaluateConnectionState();
-    this.pc.oniceconnectionstatechange = () => this.evaluateConnectionState();
+    this.ready = false;
+    this.peer = null;
+    this.conn = null;
+    this.connectTimer = null;
+    this.pendingConnect = null;
   }
 
-  evaluateConnectionState() {
-    if (this.closed) return;
-
-    const pcState = this.pc.connectionState;
-    const iceState = this.pc.iceConnectionState;
-
-    if (
-      pcState === 'failed' ||
-      pcState === 'closed' ||
-      iceState === 'failed' ||
-      iceState === 'closed'
-    ) {
-      this.notifyClosed();
-      return;
-    }
-
-    if (pcState === 'disconnected' || iceState === 'disconnected') {
-      if (this.disconnectTimer !== null) return;
-      // Даём соединению шанс восстановиться, но не ждём стандартные 30 секунд.
-      this.disconnectTimer = setTimeout(() => {
-        this.disconnectTimer = null;
-        if (this.closed) return;
-        const currentPc = this.pc.connectionState;
-        const currentIce = this.pc.iceConnectionState;
-        if (
-          currentPc === 'disconnected' ||
-          currentPc === 'failed' ||
-          currentIce === 'disconnected' ||
-          currentIce === 'failed'
-        ) {
-          this.notifyClosed();
-        }
-      }, 4000);
-      return;
-    }
-
-    if (this.disconnectTimer !== null) {
-      clearTimeout(this.disconnectTimer);
-      this.disconnectTimer = null;
-    }
-  }
-
-  attachChannel(channel) {
-    this.channel = channel;
-
-    channel.onopen = () => {
-      if (!this.closed) this.handlers.onOpen?.();
-    };
-    channel.onclose = () => this.notifyClosed();
-    channel.onerror = () => {};
-    channel.onmessage = (event) => {
-      if (this.closed) return;
-      let message;
+  /** Создатель игры: ждёт открытия PeerJS и возвращает код комнаты. */
+  async host(hostColor) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const roomId = makeRoomCode(hostColor);
       try {
-        message = JSON.parse(event.data);
-      } catch {
+        await this.openPeer(roomId);
+        if (!this.peer) throw new Error('Соединение прервано. Попробуйте ещё раз.');
+        return roomId;
+      } catch (error) {
+        this.destroyPeer();
+        if (error && error.type === 'unavailable-id') continue;
+        throw error;
+      }
+    }
+    throw new Error('Не удалось создать комнату. Попробуйте ещё раз.');
+  }
+
+  /** Приглашённый: подключается к комнате и ждёт открытия DataChannel. */
+  async join(roomCode) {
+    const parsed = parseRoomCode(roomCode);
+    if (!parsed) {
+      throw new Error('Неверный код игры. Проверьте ссылку или код.');
+    }
+
+    await this.openPeer(null);
+    if (!this.peer) throw new Error('Соединение прервано. Попробуйте ещё раз.');
+
+    const conn = this.peer.connect(parsed.roomId, { reliable: true });
+    this.attachConnection(conn);
+
+    await this.waitForConnection();
+    return { hostColor: parsed.hostColor };
+  }
+
+  openPeer(id) {
+    const PeerCtor = getPeerCtor();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        fn(value);
+      };
+
+      let peer;
+      try {
+        peer = new PeerCtor(id, {
+          debug: 0,
+          config: { iceServers: ICE_SERVERS },
+        });
+      } catch (error) {
+        reject(error);
         return;
       }
-      if (message && typeof message.type === 'string') {
-        this.handlers.onMessage?.(message);
-      }
-    };
-  }
 
-  /** Создатель игры: offer + приглашение. */
-  async createOffer(hostColor) {
-    this.attachChannel(this.pc.createDataChannel('chess', { ordered: true }));
+      this.peer = peer;
 
-    const offer = await this.pc.createOffer();
-    await this.pc.setLocalDescription(offer);
-    await waitForIceGathering(this.pc);
+      peer.on('open', (openId) => {
+        if (this.closed || this.peer !== peer) return;
+        finish(resolve, openId);
+      });
 
-    return encodeSignal({
-      type: 'offer',
-      hostColor: hostColor === 'b' ? 'b' : 'w',
-      sdp: this.pc.localDescription.sdp,
+      peer.on('connection', (conn) => {
+        if (this.closed || this.peer !== peer) return;
+        this.attachConnection(conn);
+      });
+
+      peer.on('error', (error) => {
+        if (this.closed || this.peer !== peer) return;
+        if (!settled) {
+          finish(reject, this.describeError(error));
+          return;
+        }
+        this.handlePeerError(error);
+      });
+
+      peer.on('disconnected', () => {
+        if (this.closed || this.peer !== peer) return;
+        try {
+          this.peer.reconnect();
+        } catch {
+          // PeerJS сам попробует переподключиться.
+        }
+      });
+
+      peer.on('close', () => {
+        if (this.closed || this.peer !== peer) return;
+        if (!settled) {
+          finish(reject, new Error('Сервер подключения закрыл соединение.'));
+          return;
+        }
+        this.notifyClosed();
+      });
+
+      timer = setTimeout(() => {
+        finish(reject, new Error('Сервер подключения не отвечает. Проверьте интернет.'));
+      }, PEER_OPEN_TIMEOUT);
     });
   }
 
-  /** Приглашённый: принимает offer и возвращает код-ответ. */
-  async acceptOffer(code) {
-    const data = await decodeSignal(code);
-    if (data.type !== 'offer') {
-      throw new Error('Это не код приглашения. Нужен код, созданный в игре.');
+  attachConnection(conn) {
+    if (this.closed) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+      return;
     }
-    if (!data.sdp) throw new Error('В коде приглашения нет данных соединения.');
 
-    await this.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+    if (this.conn && this.conn !== conn) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+      return;
+    }
 
-    const answer = await this.pc.createAnswer();
-    await this.pc.setLocalDescription(answer);
-    await waitForIceGathering(this.pc);
+    this.conn = conn;
 
-    return {
-      hostColor: data.hostColor === 'b' ? 'b' : 'w',
-      answerCode: await encodeSignal({
-        type: 'answer',
-        sdp: this.pc.localDescription.sdp,
-      }),
-    };
+    conn.on('open', () => this.markOpen());
+    conn.on('close', () => this.notifyClosed());
+    conn.on('error', () => this.notifyClosed());
+    conn.on('data', (data) => this.handleData(data));
+
+    if (conn.open) this.markOpen();
   }
 
-  /** Создатель: применяет код-ответ друга. */
-  async acceptAnswer(code) {
-    const data = await decodeSignal(code);
-    if (data.type !== 'answer') {
-      throw new Error('Это не код-ответ. Нужен код, который прислал друг.');
-    }
-    if (!data.sdp) throw new Error('В коде-ответе нет данных соединения.');
+  handleData(data) {
+    if (this.closed) return;
 
-    await this.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+    let message = data;
+    if (typeof data === 'string') {
+      try {
+        message = JSON.parse(data);
+      } catch {
+        return;
+      }
+    }
+
+    if (message && typeof message.type === 'string') {
+      this.handlers.onMessage?.(message);
+    }
+  }
+
+  markOpen() {
+    if (this.closed || this.ready) return;
+    this.ready = true;
+
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+
+    const pending = this.pendingConnect;
+    this.pendingConnect = null;
+    pending?.resolve();
+
+    this.handlers.onOpen?.();
+  }
+
+  waitForConnection() {
+    if (this.ready) return Promise.resolve();
+
+    return new Promise((resolve, reject) => {
+      this.pendingConnect = { resolve, reject };
+      this.connectTimer = setTimeout(() => {
+        this.pendingConnect = null;
+        this.connectTimer = null;
+        if (!this.ready) {
+          reject(new Error('Не удалось установить соединение. Попробуйте ещё раз.'));
+          this.close();
+        }
+      }, CONNECT_TIMEOUT);
+    });
+  }
+
+  describeError(error) {
+    const type = error && error.type;
+    const described = this.describeErrorByType(type, error);
+    described.type = type;
+    return described;
+  }
+
+  describeErrorByType(type, error) {
+    if (type === 'peer-unavailable') {
+      return new Error('Игра не найдена. Проверьте код или попросите друга создать её заново.');
+    }
+    if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
+      return new Error('Нет связи с сервером подключения. Проверьте интернет.');
+    }
+    if (type === 'browser-incompatible') {
+      return new Error('Браузер не поддерживает WebRTC.');
+    }
+    if (error && error.message) return new Error(error.message);
+    return new Error('Не удалось подключиться к серверу.');
+  }
+
+  handlePeerError(error) {
+    const type = error && error.type;
+    // Потеря связи с сигнальным сервером не рвёт уже открытый DataChannel.
+    if (type === 'peer-unavailable' || type === 'network' || type === 'socket-error') {
+      if (!this.ready) this.notifyClosed(this.describeError(error));
+    }
   }
 
   send(message) {
-    if (!this.channel || this.channel.readyState !== 'open') return false;
+    if (!this.conn || !this.conn.open) return false;
     try {
-      this.channel.send(JSON.stringify(message));
+      this.conn.send(message);
       return true;
     } catch {
       return false;
     }
   }
 
-  close() {
-    this.closed = true;
-
-    if (this.disconnectTimer !== null) {
-      clearTimeout(this.disconnectTimer);
-      this.disconnectTimer = null;
-    }
-
-    if (this.channel) {
-      this.channel.onopen = null;
-      this.channel.onclose = null;
-      this.channel.onmessage = null;
-      this.channel.onerror = null;
-      try {
-        this.channel.close();
-      } catch {
-        // ignore
-      }
-      this.channel = null;
-    }
-
+  destroyPeer() {
+    if (!this.peer) return;
+    const peer = this.peer;
+    this.peer = null;
     try {
-      this.pc.close();
+      peer.destroy();
     } catch {
       // ignore
     }
   }
 
-  notifyClosed() {
+  close() {
+    this.closed = true;
+    this.ready = false;
+
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+
+    const pending = this.pendingConnect;
+    this.pendingConnect = null;
+    pending?.reject(new Error('Соединение отменено.'));
+
+    if (this.conn) {
+      const conn = this.conn;
+      this.conn = null;
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    this.destroyPeer();
+  }
+
+  notifyClosed(error) {
     if (this.closed) return;
     this.closed = true;
-    if (this.disconnectTimer !== null) {
-      clearTimeout(this.disconnectTimer);
-      this.disconnectTimer = null;
+    this.ready = false;
+
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
     }
+
+    const pending = this.pendingConnect;
+    this.pendingConnect = null;
+    pending?.reject(error || new Error('Соединение не установлено.'));
+
+    this.destroyPeer();
     this.handlers.onClose?.();
   }
 }

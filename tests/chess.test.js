@@ -1,0 +1,351 @@
+// Консольные автотесты шахматного ядра и сетевых хелперов.
+// Запуск: npm test  (или node --test tests/)
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { state, resetState } from '../js/state.js';
+import {
+  squareName,
+  positionKey,
+  findKing,
+  isSquareAttacked,
+  isInCheck,
+  getLegalMoves,
+  hasAnyLegalMove,
+  computeStatus,
+  makeMove,
+  undoMove,
+} from '../js/chessRules.js';
+import { makeRoomCode, parseRoomCode } from '../js/network.js';
+
+// ---------- Вспомогательные функции ----------
+
+const emptyBoard = () => Array.from({ length: 8 }, () => Array(8).fill(null));
+
+/** Имя клетки ("e4") -> { r, c }. */
+function sq(name) {
+  return { r: 8 - Number(name[1]), c: 'abcdefgh'.indexOf(name[0]) };
+}
+
+/** Собирает состояние из карты { "e1": "wK", ... }. */
+function makeState({
+  pieces = {},
+  turn = 'w',
+  castling = {},
+  enPassant = null,
+  halfmove = 0,
+} = {}) {
+  const board = emptyBoard();
+  for (const [name, code] of Object.entries(pieces)) {
+    const { r, c } = sq(name);
+    board[r][c] = code;
+  }
+
+  const s = {
+    board,
+    turn,
+    selected: null,
+    lastMove: null,
+    castling: { wK: false, wQ: false, bK: false, bQ: false, ...castling },
+    enPassant,
+    halfmove,
+    fullmove: 1,
+    history: [],
+    moveLog: [],
+    captured: { w: [], b: [] },
+    status: 'playing',
+    positions: {},
+  };
+  s.positions[positionKey(s)] = 1;
+  return s;
+}
+
+const targets = (s, from) => getLegalMoves(s, sq(from)).map((m) => squareName(m)).sort();
+
+// ---------- Стартовая позиция и нотация ----------
+
+test('Стартовая позиция: 32 фигуры, ход белых', () => {
+  resetState();
+  assert.equal(state.board.flat().filter(Boolean).length, 32);
+  assert.equal(state.turn, 'w');
+  assert.equal(state.board[6][4], 'wP'); // e2
+  assert.equal(state.board[0][4], 'bK'); // e8
+  assert.equal(state.status, 'playing');
+});
+
+test('makeMove: нотация, смена хода, en passant, счётчик ходов', () => {
+  resetState();
+
+  const first = makeMove(state, sq('e2'), sq('e4'));
+  assert.ok(first);
+  assert.equal(first.notation, 'e2–e4');
+  assert.equal(state.turn, 'b');
+  assert.equal(state.fullmove, 1);
+  assert.deepEqual(state.enPassant, { r: 5, c: 4 });
+  assert.equal(state.halfmove, 0);
+
+  const second = makeMove(state, sq('e7'), sq('e5'));
+  assert.equal(second.notation, 'e7–e5');
+  assert.equal(state.turn, 'w');
+  assert.equal(state.fullmove, 2);
+});
+
+test('squareName: координаты -> нотация', () => {
+  assert.equal(squareName({ r: 7, c: 4 }), 'e1');
+  assert.equal(squareName({ r: 0, c: 0 }), 'a8');
+  assert.equal(squareName({ r: 4, c: 3 }), 'd4');
+});
+
+test('positionKey: зависит от хода и прав рокировки', () => {
+  const base = makeState({ pieces: { e1: 'wK', e8: 'bK' } });
+  const otherTurn = makeState({ pieces: { e1: 'wK', e8: 'bK' }, turn: 'b' });
+  const withCastling = makeState({
+    pieces: { e1: 'wK', e8: 'bK' },
+    castling: { wK: true },
+  });
+
+  assert.notEqual(positionKey(base), positionKey(otherTurn));
+  assert.notEqual(positionKey(base), positionKey(withCastling));
+});
+
+// ---------- Ходы фигур ----------
+
+test('Пешка: заблокирована своей/чужой фигурой впереди', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK', e2: 'wP', e3: 'bN' } });
+  assert.deepEqual(targets(s, 'e2'), []);
+});
+
+test('Конь: перепрыгивает фигуры и не бьёт своих', () => {
+  const s = makeState({
+    pieces: {
+      e1: 'wK',
+      e8: 'bK',
+      b1: 'wN',
+      a2: 'wP',
+      b2: 'wP',
+      c2: 'wP',
+      d2: 'wP',
+    },
+  });
+  assert.deepEqual(targets(s, 'b1'), ['a3', 'c3']);
+});
+
+test('Ладья: упирается в свои фигуры, бьёт чужие', () => {
+  const blocked = makeState({
+    pieces: { e1: 'wK', e8: 'bK', a1: 'wR', a2: 'wP' },
+  });
+  assert.deepEqual(targets(blocked, 'a1'), ['b1', 'c1', 'd1']);
+
+  const capture = makeState({
+    pieces: { e1: 'wK', e8: 'bK', a1: 'wR', a3: 'bP' },
+  });
+  assert.deepEqual(targets(capture, 'a1'), ['a2', 'a3', 'b1', 'c1', 'd1']);
+});
+
+// ---------- Спецходы ----------
+
+test('Взятие на проходе: выполняется и снимает пешку', () => {
+  resetState();
+  makeMove(state, sq('e2'), sq('e4'));
+  makeMove(state, sq('a7'), sq('a6'));
+  makeMove(state, sq('e4'), sq('e5'));
+
+  const black = makeMove(state, sq('d7'), sq('d5'));
+  assert.equal(black.notation, 'd7–d5');
+  assert.deepEqual(state.enPassant, { r: 2, c: 3 });
+
+  const capture = makeMove(state, sq('e5'), sq('d6'));
+  assert.equal(capture.notation, 'e5xd6');
+  assert.equal(state.board[3][3], null); // d5 пуста
+  assert.equal(state.board[2][3], 'wP'); // пешка на d6
+  assert.deepEqual(state.captured.b, ['bP']);
+});
+
+test('Превращение пешки: выбранная фигура и нотация', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK', b7: 'wP' } });
+  const result = makeMove(s, sq('b7'), sq('b8'), 'N');
+
+  assert.equal(result.notation, 'b7–b8=К');
+  assert.equal(s.board[0][1], 'wN');
+});
+
+test('Превращение пешки: неверный тип откатывается к ферзю', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK', b7: 'wP' } });
+  makeMove(s, sq('b7'), sq('b8'), 'X');
+  assert.equal(s.board[0][1], 'wQ');
+});
+
+test('Рокировка: обе стороны и перемещение ладьи', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', a1: 'wR', h1: 'wR', e8: 'bK' },
+    castling: { wK: true, wQ: true },
+  });
+
+  const castles = getLegalMoves(s, sq('e1')).filter((m) => m.castle);
+  assert.equal(castles.length, 2);
+
+  const result = makeMove(s, sq('e1'), sq('g1'));
+  assert.equal(result.notation, 'O-O');
+  assert.equal(s.board[7][6], 'wK');
+  assert.equal(s.board[7][5], 'wR');
+  assert.equal(s.board[7][7], null);
+  assert.equal(s.castling.wK, false);
+  assert.equal(s.castling.wQ, false);
+});
+
+test('Рокировка: запрещена через атакованную клетку', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', h1: 'wR', a8: 'bK', f8: 'bR' },
+    castling: { wK: true, wQ: true },
+  });
+
+  const castles = getLegalMoves(s, sq('e1')).filter((m) => m.castle);
+  assert.deepEqual(castles, []);
+});
+
+// ---------- Шах, мат, пат, ничьи ----------
+
+test('Связанная фигура не может уйти с линии шаха', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e2: 'wR', e8: 'bR', a8: 'bK' },
+  });
+
+  const moves = targets(s, 'e2');
+  assert.ok(moves.includes('e7')); // вдоль линии связки можно
+  assert.ok(!moves.includes('d2')); // в сторону — нельзя
+});
+
+test('Король под шахом не идёт на атакованную клетку', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bR', a8: 'bK' } });
+
+  assert.equal(isInCheck(s.board, 'w'), true);
+  const moves = targets(s, 'e1');
+  assert.ok(moves.includes('d1'));
+  assert.ok(!moves.includes('e2'));
+});
+
+test('Мат: статус checkmate и решётка в нотации', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', h8: 'bK', g7: 'bP', h7: 'bP', a1: 'wR' },
+  });
+
+  const result = makeMove(s, sq('a1'), sq('a8'));
+  assert.equal(result.notation, 'Лa1–a8#');
+  assert.equal(s.status, 'checkmate');
+});
+
+test('Пат: нет ходов, но нет и шаха', () => {
+  const s = makeState({
+    pieces: { a8: 'bK', c6: 'wK', b6: 'wQ' },
+    turn: 'b',
+  });
+
+  assert.equal(isInCheck(s.board, 'b'), false);
+  assert.equal(hasAnyLegalMove(s, 'b'), false);
+  assert.equal(computeStatus(s), 'stalemate');
+});
+
+test('Ничья: недостаточно материала', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK' } });
+  assert.equal(computeStatus(s), 'draw-material');
+});
+
+test('Ничья: правило 50 ходов', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK' }, halfmove: 100 });
+  assert.equal(computeStatus(s), 'draw-fifty');
+});
+
+test('Ничья: троекратное повторение позиции', () => {
+  resetState();
+  const shuffle = [
+    ['g1', 'f3'],
+    ['g8', 'f6'],
+    ['f3', 'g1'],
+    ['f6', 'g8'],
+  ];
+
+  for (let cycle = 0; cycle < 2; cycle += 1) {
+    for (const [from, to] of shuffle) {
+      const result = makeMove(state, sq(from), sq(to));
+      assert.ok(result, `ход ${from}-${to} должен быть легальным`);
+    }
+  }
+
+  assert.equal(state.status, 'draw-repetition');
+});
+
+// ---------- Атаки и отмена ----------
+
+test('isSquareAttacked: пешки атакуют только вперёд', () => {
+  const board = emptyBoard();
+  board[4][4] = 'wP'; // e4
+
+  assert.equal(isSquareAttacked(board, 3, 3, 'w'), true); // d5
+  assert.equal(isSquareAttacked(board, 3, 5, 'w'), true); // f5
+  assert.equal(isSquareAttacked(board, 5, 3, 'w'), false); // назад
+});
+
+test('findKing: находит короля и возвращает null при отсутствии', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK' } });
+  assert.deepEqual(findKing(s.board, 'w'), { r: 7, c: 4 });
+  assert.deepEqual(findKing(s.board, 'b'), { r: 0, c: 4 });
+
+  const empty = makeState({});
+  assert.equal(findKing(empty.board, 'w'), null);
+});
+
+test('undoMove: полностью восстанавливает позицию', () => {
+  resetState();
+  makeMove(state, sq('e2'), sq('e4'));
+
+  assert.equal(undoMove(state), true);
+  assert.equal(state.turn, 'w');
+  assert.equal(state.board[6][4], 'wP');
+  assert.equal(state.board[4][4], null);
+  assert.equal(state.history.length, 0);
+  assert.equal(state.moveLog.length, 0);
+  assert.equal(state.status, 'playing');
+
+  assert.equal(undoMove(state), false);
+});
+
+test('makeMove: нелегальный ход отклоняется', () => {
+  resetState();
+  assert.equal(makeMove(state, sq('e2'), sq('e5')), null);
+  assert.equal(state.turn, 'w');
+  assert.equal(state.moveLog.length, 0);
+});
+
+// ---------- Коды комнат ----------
+
+test('makeRoomCode: цвет в первом символе и 6 случайных', () => {
+  assert.equal(makeRoomCode('w', () => 0), 'waaaaaa');
+  assert.equal(makeRoomCode('b', () => 0.999999), 'b999999');
+  assert.match(makeRoomCode('w'), /^w[a-z2-9]{6}$/);
+  assert.match(makeRoomCode('b'), /^b[a-z2-9]{6}$/);
+});
+
+test('parseRoomCode: сырой код приводится к нижнему регистру', () => {
+  assert.deepEqual(parseRoomCode('W7K4M2P'), {
+    code: 'w7k4m2p',
+    roomId: 'w7k4m2p',
+    hostColor: 'w',
+  });
+  assert.equal(parseRoomCode('  bAbC234  ').hostColor, 'b');
+});
+
+test('parseRoomCode: ссылка с #join= и ?join=', () => {
+  assert.equal(parseRoomCode('https://example.com/#join=w7k4m2p').code, 'w7k4m2p');
+  assert.equal(parseRoomCode('https://example.com/play?join=babc234').code, 'babc234');
+  assert.equal(parseRoomCode('?join=wabc234').code, 'wabc234');
+  assert.equal(parseRoomCode('#join=wabc234').hostColor, 'w');
+});
+
+test('parseRoomCode: мусор и неверная длина отклоняются', () => {
+  assert.equal(parseRoomCode(''), null);
+  assert.equal(parseRoomCode('hello'), null);
+  assert.equal(parseRoomCode('w12345'), null);
+  assert.equal(parseRoomCode('x1234567'), null);
+  assert.equal(parseRoomCode('w12345678'), null);
+});
