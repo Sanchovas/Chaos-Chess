@@ -393,6 +393,10 @@ function renderBoard() {
         cell.classList.add('check');
       }
 
+      if (drag && drag.active && drag.from.r === r && drag.from.c === c) {
+        cell.classList.add('drag-source');
+      }
+
       const move = moveIndex.get(`${r},${c}`);
       if (move) {
         cell.classList.add(piece || move.enPassant ? 'capture' : 'move');
@@ -434,14 +438,13 @@ const ARROW_OPACITY = 0.68;
 const ARROW_HALF_SHAFT = 0.095;
 const ARROW_HALF_HEAD = 0.235;
 const ARROW_HEAD_LENGTH = 0.42;
-const LONG_PRESS_MS = 320;
-const LONG_PRESS_MOVE_PX = 10;
+// С этого сдвига (px) нажатие на свою фигуру превращается в перетаскивание.
+const DRAG_START_PX = 8;
 
 let boardMarks = [];
 let drawMode = false;
 let activeMark = null;
-let pendingPress = null;
-let longPressTimer = null;
+let drag = null;
 let suppressNextClick = false;
 let suppressClickTimer = null;
 let cellBySquare = new Map();
@@ -561,14 +564,6 @@ function beginMark(square, pointerId) {
   renderMarks();
 }
 
-function clearPendingPress() {
-  pendingPress = null;
-  if (longPressTimer !== null) {
-    clearTimeout(longPressTimer);
-    longPressTimer = null;
-  }
-}
-
 function suppressBoardClick() {
   suppressNextClick = true;
   if (suppressClickTimer !== null) clearTimeout(suppressClickTimer);
@@ -618,8 +613,33 @@ function startPointerMark(event, square) {
   event.preventDefault();
 }
 
+/** Нажатие на свою фигуру: ход произойдёт, если указатель сдвинется. Иначе — обычный клик. */
+function startPendingDrag(event, square) {
+  if (!canInteractWithBoard()) return;
+
+  const piece = state.board[square.r][square.c];
+  if (!piece || piece[0] !== state.turn) return;
+
+  drag = {
+    pointerId: event.pointerId,
+    from: { ...square },
+    piece,
+    startX: event.clientX,
+    startY: event.clientY,
+    size: 0,
+    active: false,
+    ghost: null,
+    hoverCell: null,
+  };
+}
+
 function handleBoardPointerDown(event) {
   if (event.button !== 0 && event.button !== 2) return;
+  if (drag) {
+    if (drag.active) return;
+    // Незавершённое нажатие без pointerup (уход указателя за окно) не должно блокировать доску.
+    resetDrag();
+  }
 
   const square = squareFromPoint(event.clientX, event.clientY);
   if (!square) return;
@@ -627,42 +647,116 @@ function handleBoardPointerDown(event) {
   if (event.pointerType === 'mouse') {
     const wantsMark =
       event.button === 2 || event.shiftKey || (event.button === 0 && drawMode);
-    if (!wantsMark) return;
-    startPointerMark(event, square);
+    if (wantsMark) {
+      startPointerMark(event, square);
+      return;
+    }
+    if (event.button === 0) startPendingDrag(event, square);
     return;
   }
 
+  // На тач-устройствах стрелки рисуются только в режиме карандаша.
   if (drawMode) {
     startPointerMark(event, square);
     return;
   }
 
-  clearPendingPress();
-  const pointerId = event.pointerId;
-  pendingPress = { pointerId, square, x: event.clientX, y: event.clientY };
+  startPendingDrag(event, square);
+}
 
-  longPressTimer = setTimeout(() => {
-    longPressTimer = null;
-    if (!pendingPress || pendingPress.pointerId !== pointerId) return;
+function activateDrag(event) {
+  drag.active = true;
 
-    const press = pendingPress;
-    pendingPress = null;
-    beginMark(press.square, pointerId);
-    try {
-      boardEl.setPointerCapture(pointerId);
-    } catch {
-      // См. комментарий выше.
-    }
-    suppressBoardClick();
-    if (typeof navigator.vibrate === 'function') navigator.vibrate(8);
-  }, LONG_PRESS_MS);
+  // Выделение включает подсветку легальных целей, как при обычном клике.
+  state.selected = { ...drag.from };
+  render();
+
+  const size = boardEl.clientWidth / 8;
+  const ghost = document.createElement('div');
+  ghost.className = 'drag-ghost';
+  ghost.style.width = `${size}px`;
+  ghost.style.height = `${size}px`;
+  ghost.appendChild(createPieceImage(drag.piece, 'piece-img'));
+  document.body.appendChild(ghost);
+
+  drag.size = size;
+  drag.ghost = ghost;
+  boardEl.classList.add('dragging');
+
+  try {
+    boardEl.setPointerCapture(event.pointerId);
+  } catch {
+    // Без захвата перетаскивание продолжится, пока указатель над доской.
+  }
+  event.preventDefault();
+}
+
+function moveDragGhost(clientX, clientY) {
+  if (!drag || !drag.ghost) return;
+
+  drag.ghost.style.transform =
+    `translate3d(${clientX - drag.size / 2}px, ${clientY - drag.size / 2}px, 0)`;
+
+  const square = squareFromPoint(clientX, clientY);
+  const nextCell =
+    square && !sameSquare(square, drag.from)
+      ? cellBySquare.get(`${square.r},${square.c}`) ?? null
+      : null;
+  if (nextCell === drag.hoverCell) return;
+
+  drag.hoverCell?.classList.remove('drag-over');
+  drag.hoverCell = nextCell;
+  drag.hoverCell?.classList.add('drag-over');
+}
+
+function resetDrag() {
+  if (!drag) return;
+
+  drag.ghost?.remove();
+  drag.hoverCell?.classList.remove('drag-over');
+  boardEl.classList.remove('dragging');
+  drag = null;
+}
+
+/** Отмена перетаскивания без хода (смена режима, стирание пометок). */
+function cancelActiveDrag() {
+  if (!drag) return;
+  const wasActive = drag.active;
+  resetDrag();
+  if (wasActive) render();
+}
+
+function finishDrag(event, cancelled) {
+  if (!drag || drag.pointerId !== event.pointerId) return;
+
+  const current = drag;
+  resetDrag();
+
+  // Нажатие без сдвига — обычный клик: его обработает обработчик click.
+  if (!current.active) return;
+
+  suppressBoardClick();
+
+  const target = cancelled ? null : squareFromPoint(event.clientX, event.clientY);
+  if (target && !sameSquare(target, current.from) && tryMove(current.from, target)) {
+    return;
+  }
+
+  // Ход не состоялся: возвращаем фигуру, клетка остаётся выбранной.
+  render();
 }
 
 function handleBoardPointerMove(event) {
-  if (pendingPress && pendingPress.pointerId === event.pointerId) {
-    const dx = event.clientX - pendingPress.x;
-    const dy = event.clientY - pendingPress.y;
-    if (Math.hypot(dx, dy) > LONG_PRESS_MOVE_PX) clearPendingPress();
+  if (drag && drag.pointerId === event.pointerId) {
+    if (!drag.active) {
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (Math.hypot(dx, dy) < DRAG_START_PX) return;
+      activateDrag(event);
+    }
+
+    event.preventDefault();
+    moveDragGhost(event.clientX, event.clientY);
     return;
   }
 
@@ -677,8 +771,8 @@ function handleBoardPointerMove(event) {
 }
 
 function handleBoardPointerUp(event) {
-  if (pendingPress && pendingPress.pointerId === event.pointerId) {
-    clearPendingPress();
+  if (drag && drag.pointerId === event.pointerId) {
+    finishDrag(event, false);
     return;
   }
 
@@ -693,7 +787,11 @@ function handleBoardPointerUp(event) {
 }
 
 function handleBoardPointerCancel(event) {
-  if (pendingPress && pendingPress.pointerId === event.pointerId) clearPendingPress();
+  if (drag && drag.pointerId === event.pointerId) {
+    finishDrag(event, true);
+    return;
+  }
+
   if (!activeMark || activeMark.pointerId !== event.pointerId) return;
 
   activeMark = null;
@@ -701,11 +799,10 @@ function handleBoardPointerCancel(event) {
 }
 
 function clearBoardMarks() {
-  if (!boardMarks.length && !activeMark && !pendingPress) return;
+  if (!boardMarks.length && !activeMark) return;
 
   boardMarks = [];
   activeMark = null;
-  clearPendingPress();
   renderMarks();
 }
 
@@ -718,9 +815,9 @@ function toggleDrawMode() {
   drawMode = !drawMode;
 
   if (drawMode) {
-    toast('Рисование: потяните по доске. Коснитесь клетки — пометка.');
+    cancelActiveDrag();
+    toast('Рисование: потяните по доске. Коснитесь клетки — пометка. Ещё раз нажмите карандаш, чтобы вернуться к ходам.');
   } else {
-    clearPendingPress();
     activeMark = null;
     renderMarks();
   }
@@ -874,6 +971,8 @@ function fillCapturedStacks(container, pieces) {
 
     while (i < pieces.length && pieces[i][1] === type) {
       const img = createPieceImage(pieces[i], 'captured-piece');
+      // Чёрные фигуры на тёмной панели плохо видны — даём им светлую подложку.
+      if (pieces[i][0] === 'b') img.classList.add('captured-piece-dark');
       // Первая фигура стопки — сверху, следующие уходят под неё.
       img.style.zIndex = String(20 - stack.childElementCount);
       stack.appendChild(img);
@@ -946,26 +1045,34 @@ function handleCellClick(r, c) {
 
   if (!state.selected) return;
 
-  const move = getLegalMoves(state, state.selected).find(
-    (candidate) => candidate.r === r && candidate.c === c,
-  );
-
-  if (!move) {
+  if (!tryMove(state.selected, { r, c })) {
     state.selected = null;
     render();
-    return;
   }
+}
+
+/**
+ * Пробует сделать ход из from в to. Общий путь для клика и drag&drop.
+ * Возвращает false, если ход нелегален.
+ */
+function tryMove(from, to) {
+  const move = getLegalMoves(state, from).find(
+    (candidate) => candidate.r === to.r && candidate.c === to.c,
+  );
+  if (!move) return false;
 
   if (move.promotion) {
     pendingPromotion = {
-      from: { ...state.selected },
-      to: { r, c },
+      from: { ...from },
+      to: { r: to.r, c: to.c },
     };
     showPromotionModal();
-    return;
+    render();
+    return true;
   }
 
-  commitMove(state.selected, { r, c });
+  commitMove(from, { r: to.r, c: to.c });
+  return true;
 }
 
 function commitMove(from, to, promotionType = 'Q') {
@@ -1496,6 +1603,7 @@ boardEl.addEventListener('pointerdown', handleBoardPointerDown);
 boardEl.addEventListener('pointermove', handleBoardPointerMove);
 boardEl.addEventListener('pointerup', handleBoardPointerUp);
 boardEl.addEventListener('pointercancel', handleBoardPointerCancel);
+window.addEventListener('pointermove', handleBoardPointerMove);
 window.addEventListener('pointerup', handleBoardPointerUp);
 window.addEventListener('pointercancel', handleBoardPointerCancel);
 boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -1638,14 +1746,13 @@ document.addEventListener('keydown', (event) => {
 
   if (!lobbyModal.hidden || !confirmModal.hidden || pendingPromotion) return;
 
-  if (
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.altKey &&
-    event.key.toLowerCase() === 'x'
-  ) {
+  const key = event.key.toLowerCase();
+  const isFlipKey =
+    event.code === 'KeyX' || key === 'x' || key === 'х';
+
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && isFlipKey) {
     event.preventDefault();
-    toggleBoardOrientation();
+    if (!event.repeat) toggleBoardOrientation();
     return;
   }
 

@@ -174,21 +174,21 @@ body {
 .board-toolrail {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 6px;
-  border-radius: 12px;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
   border: 1px solid #34344a;
   background: var(--bg-soft);
 }
 
 .tool-btn {
-  width: 40px;
-  height: 40px;
+  width: 34px;
+  height: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-dim);
@@ -213,8 +213,8 @@ body {
 }
 
 .tool-btn svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -237,6 +237,11 @@ body {
     flex-direction: row;
     justify-content: center;
     margin-top: 2px;
+  }
+
+  .tool-btn {
+    width: 40px;
+    height: 40px;
   }
 }
 
@@ -417,6 +422,33 @@ body {
   user-select: none;
 }
 
+/* ---------- Перетаскивание фигур ---------- */
+
+.board.dragging,
+.board.dragging .cell {
+  cursor: grabbing;
+}
+
+/* Исходная клетка выглядит пустой, пока фигура «в руке». */
+.cell.drag-source > img {
+  opacity: 0;
+}
+
+/* Подсветка клетки под перетаскиваемой фигурой. */
+.cell.drag-over {
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 50;
+  pointer-events: none;
+  will-change: transform;
+  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.45));
+}
+
 /* У наборов Lichess внутри viewBox есть поля — слегка увеличиваем фигуры. */
 html[data-piece-set="tatiana"] {
   --piece-scale: 1.14;
@@ -516,7 +548,7 @@ html[data-piece-set="rhosgfx"] {
 .captured-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-height: 24px;
 }
 
@@ -535,9 +567,10 @@ html[data-piece-set="rhosgfx"] {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   font-size: 24px;
   line-height: 1;
   font-family: "Segoe UI Symbol", "Segoe UI", sans-serif;
@@ -555,14 +588,22 @@ html[data-piece-set="rhosgfx"] {
 }
 
 .captured-stack .captured-piece + .captured-piece {
-  margin-left: -11px;
+  margin-left: -12px;
 }
 
 .captured-piece {
   width: 18px;
   height: 18px;
+  padding: 1px;
   object-fit: contain;
   flex: 0 0 auto;
+  border-radius: 50%;
+}
+
+/* Светлая подложка только для тёмных фигур — белые и так видны. */
+.captured-piece-dark {
+  background: var(--light);
+  box-shadow: inset 0 0 0 1px rgba(20, 20, 31, 0.35);
 }
 
 .captured-pieces:empty::before {
