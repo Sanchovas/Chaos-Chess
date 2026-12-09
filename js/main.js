@@ -312,6 +312,27 @@ function isReviewing() {
   return reviewPly !== null;
 }
 
+/** Естественная ориентация: снизу свои фигуры. */
+function defaultOrientation() {
+  return onlineColor || 'w';
+}
+
+/** Доска перевёрнута вручную относительно естественной ориентации. */
+function isBoardFlipped() {
+  return orientation !== defaultOrientation();
+}
+
+/** Исходная клетка фигуры по её предсказанной клетке (для ходов заранее). */
+function findSourceSquare(map, r, c) {
+  for (const [key, target] of map) {
+    if (target.r === r && target.c === c) {
+      const [sr, sc] = key.split(',').map(Number);
+      return { r: sr, c: sc };
+    }
+  }
+  return null;
+}
+
 /** Позиция для отрисовки: текущая или снимок из истории. */
 function getViewState() {
   if (reviewPly === null) return state;
@@ -385,6 +406,13 @@ function render() {
 function renderBoard() {
   const view = getViewState();
   const interactive = !isReviewing();
+  // На время ходов заранее показываем предсказанную доску: фигуры уже стоят
+  // на тех клетках, куда они пойдут, — так цепочка читается нагляднее.
+  const preview =
+    interactive && isPremoveMode() && premoves.length
+      ? buildPremovePreview(state, premoves, onlineColor)
+      : null;
+  const displayBoard = preview ? preview.state.board : view.board;
   const selectedMoves = interactive ? getSelectedMoves() : [];
   const moveIndex = new Map(selectedMoves.map((move) => [`${move.r},${move.c}`, move]));
   const premoveFrom = new Set();
@@ -407,7 +435,13 @@ function renderBoard() {
     for (let dc = 0; dc < 8; dc += 1) {
       const r = orientation === 'w' ? dr : 7 - dr;
       const c = orientation === 'w' ? dc : 7 - dc;
-      const piece = view.board[r][c];
+      const piece = displayBoard[r][c];
+      // Для наших фигур, уже сдвинутых ходом заранее, клик и выделение
+      // привязываем к исходной клетке (под ней хранится фигура).
+      let source = { r, c };
+      if (preview && piece && piece[0] === onlineColor) {
+        source = findSourceSquare(preview.map, r, c) || source;
+      }
       const cell = document.createElement('div');
       cell.className = `cell ${(r + c) % 2 === 0 ? 'light' : 'dark'}`;
       cell.setAttribute('role', 'gridcell');
@@ -415,8 +449,8 @@ function renderBoard() {
       if (
         interactive &&
         state.selected &&
-        state.selected.r === r &&
-        state.selected.c === c
+        state.selected.r === source.r &&
+        state.selected.c === source.c
       ) {
         cell.classList.add('selected');
       }
@@ -436,7 +470,7 @@ function renderBoard() {
       if (premoveFrom.has(`${r},${c}`)) cell.classList.add('premove-from');
       if (premoveTo.has(`${r},${c}`)) cell.classList.add('premove-to');
 
-      if (drag && drag.active && drag.from.r === r && drag.from.c === c) {
+      if (drag && drag.active && drag.origin.r === r && drag.origin.c === c) {
         cell.classList.add('drag-source');
       }
 
@@ -452,7 +486,7 @@ function renderBoard() {
       const square = squareName({ r, c });
       const pieceLabel = piece ? `, ${PIECE_NAMES[piece[1]]}` : '';
       cell.setAttribute('aria-label', `${square}${pieceLabel}`);
-      cell.addEventListener('click', () => handleCellClick(r, c));
+      cell.addEventListener('click', () => handleCellClick(r, c, piece, source));
       boardEl.appendChild(cell);
       cellBySquare.set(`${r},${c}`, cell);
     }
@@ -656,16 +690,31 @@ function startPointerMark(event, square) {
   event.preventDefault();
 }
 
+/** Фигура и её исходная клетка для точки на доске (учитывает ходы заранее). */
+function displaySquareInfo(square) {
+  if (isPremoveMode() && premoves.length) {
+    const preview = buildPremovePreview(state, premoves, onlineColor);
+    const piece = preview.state.board[square.r][square.c];
+    if (piece && piece[0] === onlineColor) {
+      const source = findSourceSquare(preview.map, square.r, square.c);
+      if (source) return { piece, source };
+    }
+    return { piece, source: { ...square } };
+  }
+  return { piece: state.board[square.r][square.c], source: { ...square } };
+}
+
 /** Нажатие на свою фигуру: ход произойдёт, если указатель сдвинется. Иначе — обычный клик. */
 function startPendingDrag(event, square) {
   if (!canInteractWithBoard()) return;
 
-  const piece = state.board[square.r][square.c];
+  const { piece, source } = displaySquareInfo(square);
   if (!piece || piece[0] !== interactionColor()) return;
 
   drag = {
     pointerId: event.pointerId,
-    from: { ...square },
+    from: { ...source },
+    origin: { ...square },
     piece,
     startX: event.clientX,
     startY: event.clientY,
@@ -742,7 +791,7 @@ function moveDragGhost(clientX, clientY) {
 
   const square = squareFromPoint(clientX, clientY);
   const nextCell =
-    square && !sameSquare(square, drag.from)
+    square && !sameSquare(square, drag.origin)
       ? cellBySquare.get(`${square.r},${square.c}`) ?? null
       : null;
   if (nextCell === drag.hoverCell) return;
@@ -890,7 +939,7 @@ function renderHeader() {
     netBadgeEl.textContent = `Вы: ${sideName(onlineColor)}`;
   }
   friendBtn.hidden = Boolean(online) || onlineReady;
-  flipBoardBtn.setAttribute('aria-pressed', String(orientation === 'b'));
+  flipBoardBtn.setAttribute('aria-pressed', String(isBoardFlipped()));
 }
 
 function renderMoveList() {
@@ -1078,33 +1127,37 @@ function canInteractWithBoard() {
   return isPremoveMode();
 }
 
-function handleCellClick(r, c) {
+/**
+ * @param {number} r координата клетки на доске (с учётом ходов заранее)
+ * @param {number} c
+ * @param {string|null} piece фигура в этой клетке
+ * @param {{r:number,c:number}} source исходная клетка фигуры для выделения
+ */
+function handleCellClick(r, c, piece, source) {
   // ЛКМ по пустой клетке стирает все нарисованные стрелки и круги.
-  if (!state.board[r][c] && !isReviewing()) clearBoardMarks();
+  if (!piece && !isReviewing()) clearBoardMarks();
 
   if (!canInteractWithBoard()) return;
 
-  const piece = state.board[r][c];
   const myColor = interactionColor();
 
-  if (state.selected) {
-    if (state.selected.r === r && state.selected.c === c) {
-      state.selected = null;
-      render();
-      return;
-    }
-    // Сначала пробуем ход: при ходах заранее клетка на доске может выглядеть
-    // занятой, хотя на предсказанной позиции она уже пуста.
-    if (tryMove(state.selected, { r, c })) return;
-  }
-
   if (piece && piece[0] === myColor) {
-    state.selected = { r, c };
+    if (
+      state.selected &&
+      state.selected.r === source.r &&
+      state.selected.c === source.c
+    ) {
+      state.selected = null;
+    } else {
+      state.selected = { ...source };
+    }
     render();
     return;
   }
 
-  if (state.selected) {
+  if (!state.selected) return;
+
+  if (!tryMove(state.selected, { r, c })) {
     state.selected = null;
     render();
   }

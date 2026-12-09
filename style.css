@@ -584,18 +584,17 @@ html[data-piece-set="rhosgfx"] {
 
 .captured-pieces {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
+  gap: 2px 6px;
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
   font-size: 24px;
   line-height: 1;
   font-family: "Segoe UI Symbol", "Segoe UI", sans-serif;
 }
 
-/* Стопка одинаковых фигур: накладываются друг на друга с половинным сдвигом. */
+/* Стопка одинаковых фигур: соседние чуть перекрываются, но каждая хорошо видна. */
 .captured-stack {
   display: flex;
   align-items: center;
@@ -607,33 +606,42 @@ html[data-piece-set="rhosgfx"] {
 }
 
 .captured-stack .captured-piece + .captured-piece {
-  margin-left: -12px;
+  margin-left: -7px;
 }
 
 .captured-piece {
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   object-fit: contain;
   flex: 0 0 auto;
 }
 
-/* Белый силуэт-подложка и уменьшенная тёмная фигура поверх него. */
+/* Белым фигурам — тонкий тёмный контур, чтобы не сливались с фоном и соседями. */
+img.captured-piece {
+  filter: drop-shadow(0 0 0.8px rgba(0, 0, 0, 0.9));
+}
+
+/* Тёмная фигура стоит на белёсом силуэте-подложке: делаем контур заметным. */
 .captured-piece-base,
 .captured-piece-front {
   position: absolute;
-  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 
+/* Подложка чуть больше фигуры — контур остаётся чётким, без размытия. */
 .captured-piece-base {
+  top: -2px;
+  left: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
   filter: brightness(0) invert(1);
 }
 
 .captured-piece-front {
-  transform: scale(0.88);
+  inset: 0;
 }
 
 .captured-pieces:empty::before {
