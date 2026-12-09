@@ -465,6 +465,8 @@ html[data-piece-set="rhosgfx"] {
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 24px;
   line-height: 1;
   font-family: "Segoe UI Symbol", "Segoe UI", sans-serif;
@@ -482,6 +484,19 @@ html[data-piece-set="rhosgfx"] {
   content: "—";
   color: var(--text-dim);
   font-size: 14px;
+}
+
+.captured-adv {
+  margin-left: auto;
+  flex: 0 0 auto;
+  align-self: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.captured-adv:empty {
+  display: none;
 }
 
 .controls {

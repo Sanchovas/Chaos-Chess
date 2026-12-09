@@ -31,6 +31,8 @@ const historyNextBtn = document.getElementById('history-next');
 const historyPositionEl = document.getElementById('history-position');
 const capturedWEl = document.getElementById('captured-w');
 const capturedBEl = document.getElementById('captured-b');
+const capturedWAdvEl = document.getElementById('captured-w-adv');
+const capturedBAdvEl = document.getElementById('captured-b-adv');
 const undoBtn = document.getElementById('undo');
 const restartBtn = document.getElementById('restart');
 const promotionModal = document.getElementById('promotion-modal');
@@ -149,6 +151,20 @@ function createPieceImage(piece, className) {
   img.className = className;
   img.draggable = false;
   return img;
+}
+
+// Порядок и стоимость фигур для строки съеденных.
+const CAPTURE_ORDER = ['P', 'N', 'B', 'R', 'Q', 'K'];
+const PIECE_VALUES = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 0 };
+
+function sortCaptured(pieces) {
+  return [...(pieces || [])].sort(
+    (a, b) => CAPTURE_ORDER.indexOf(a[1]) - CAPTURE_ORDER.indexOf(b[1]),
+  );
+}
+
+function materialValue(pieces) {
+  return pieces.reduce((sum, piece) => sum + (PIECE_VALUES[piece[1]] || 0), 0);
 }
 
 function renderAppearanceOptions() {
@@ -830,13 +846,21 @@ function renderCaptured() {
   capturedWEl.innerHTML = '';
   capturedBEl.innerHTML = '';
 
-  for (const piece of view.captured.b) {
+  // Фигуры в ряду группируются по типу: пешки → кони/слоны → ладьи → ферзь.
+  const whiteTaken = sortCaptured(view.captured.b);
+  const blackTaken = sortCaptured(view.captured.w);
+
+  for (const piece of whiteTaken) {
     capturedWEl.appendChild(createPieceImage(piece, 'captured-piece'));
   }
 
-  for (const piece of view.captured.w) {
+  for (const piece of blackTaken) {
     capturedBEl.appendChild(createPieceImage(piece, 'captured-piece'));
   }
+
+  const diff = materialValue(whiteTaken) - materialValue(blackTaken);
+  capturedWAdvEl.textContent = diff > 0 ? `+${diff}` : '';
+  capturedBAdvEl.textContent = diff < 0 ? `+${-diff}` : '';
 }
 
 function renderOverlay() {
