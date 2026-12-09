@@ -387,7 +387,7 @@ test('parseSignalUrl: мусор отклоняется', () => {
 });
 
 test('signalServerCandidates: ?signal= впереди, PeerJS Cloud последним', () => {
-  const list = signalServerCandidates('?signal=wss://signal.example.com');
+  const list = signalServerCandidates('?signal=wss://signal.example.com', []);
   assert.equal(list.length, 2);
   assert.equal(list[0].host, 'signal.example.com');
   assert.equal(list[1].label, 'PeerJS Cloud');
@@ -396,18 +396,30 @@ test('signalServerCandidates: ?signal= впереди, PeerJS Cloud послед
 test('signalServerCandidates: порядок, повторы и пустой search', () => {
   const list = signalServerCandidates(
     '?signal=wss://a.example.com&signal=wss://b.example.com:9443',
+    ['wss://c.example.com'],
   );
   assert.deepEqual(
     list.map((server) => server.host),
-    ['a.example.com', 'b.example.com', '0.peerjs.com'],
+    ['a.example.com', 'b.example.com', 'c.example.com', '0.peerjs.com'],
   );
 
-  const deduped = signalServerCandidates('?signal=wss://0.peerjs.com');
+  const deduped = signalServerCandidates('?signal=wss://0.peerjs.com', []);
   assert.equal(deduped.length, 1);
   assert.equal(deduped[0].host, '0.peerjs.com');
 
-  const fallback = signalServerCandidates('');
+  const fallback = signalServerCandidates('', []);
   assert.equal(fallback.length, 1);
   assert.equal(fallback[0].port, 443);
   assert.equal(fallback[0].secure, true);
+  assert.equal(fallback[0].cloud, true);
+});
+
+test('signalServerCandidates: свой сервер из конфига идёт перед облаком', () => {
+  const list = signalServerCandidates('', ['wss://chaos-chess-signal.onrender.com']);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].host, 'chaos-chess-signal.onrender.com');
+  assert.equal(list[0].port, 443);
+  assert.equal(list[0].secure, true);
+  assert.equal(list[0].path, '/');
+  assert.equal(list[1].cloud, true);
 });

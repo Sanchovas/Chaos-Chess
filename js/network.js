@@ -25,7 +25,7 @@ const TURN_SERVERS = [];
 // быть недоступен из некоторых сетей. Свой сервер: см. server/README.md.
 // Адрес можно переопределить ссылкой на игру: ...?signal=wss://мой-сервер
 const SIGNAL_SERVERS = [
-  // 'wss://chaos-chess-signal.onrender.com',
+  'wss://chaos-chess-signal.onrender.com',
 ];
 
 const DEFAULT_SIGNAL = {
@@ -35,11 +35,14 @@ const DEFAULT_SIGNAL = {
   secure: true,
   key: 'peerjs',
   label: 'PeerJS Cloud',
+  cloud: true,
 };
 
 const ROOM_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 const ROOM_RANDOM_LENGTH = 6;
 const PEER_OPEN_TIMEOUT = 25000;
+// Свой сервер на бесплатном хостинге может «просыпаться» после простоя.
+const CUSTOM_SIGNAL_TIMEOUT = 60000;
 const CONNECT_TIMEOUT = 25000;
 
 const ICE_SERVERS = [
@@ -153,6 +156,7 @@ export function parseSignalUrl(input) {
  */
 export function signalServerCandidates(
   search = typeof location !== 'undefined' ? location.search : '',
+  servers = SIGNAL_SERVERS,
 ) {
   const list = [];
   const params = new URLSearchParams(String(search || '').replace(/^\?/, ''));
@@ -162,7 +166,7 @@ export function signalServerCandidates(
     if (server) list.push(server);
   }
 
-  for (const raw of SIGNAL_SERVERS) {
+  for (const raw of servers) {
     const server = parseSignalUrl(raw);
     if (server) list.push(server);
   }
@@ -331,7 +335,7 @@ export class OnlineGame {
       timer = setTimeout(() => {
         const where = server.label ? ` (${server.label})` : '';
         finish(reject, new Error(`Сервер подключения${where} не отвечает. Проверьте интернет.`));
-      }, PEER_OPEN_TIMEOUT);
+      }, server.cloud ? PEER_OPEN_TIMEOUT : CUSTOM_SIGNAL_TIMEOUT);
     });
   }
 

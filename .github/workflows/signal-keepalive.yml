@@ -1,0 +1,15 @@
+name: Signal keep-alive
+
+# Будит сигнальный сервер Render, чтобы он не засыпал
+# и подключение в игре было мгновенным.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping PeerServer
+        run: curl -fsS --max-time 90 "https://chaos-chess-signal.onrender.com/peerjs/id?key=peerjs" > /dev/null

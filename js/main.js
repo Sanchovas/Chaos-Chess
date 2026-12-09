@@ -7,7 +7,7 @@ import {
   findKing,
   squareName,
 } from './chessRules.js?v=4';
-import { OnlineGame, parseRoomCode } from './network.js?v=6';
+import { OnlineGame, parseRoomCode, signalServerCandidates } from './network.js?v=7';
 
 const boardEl = document.getElementById('board');
 const boardArrowsEl = document.getElementById('board-arrows');
@@ -1089,6 +1089,12 @@ function onUndoDecline() {
 
 // ---------- Сеть ----------
 
+/** Подсказка, если первый сигнальный сервер свой и может просыпаться после простоя. */
+function signalHint() {
+  const [first] = signalServerCandidates();
+  return first && !first.cloud ? ' Сервер может просыпаться до минуты.' : '';
+}
+
 function networkHandlers() {
   return {
     onOpen: handleConnected,
@@ -1324,6 +1330,22 @@ function openLobby(step = 'choose') {
   resetLobby();
   showLobbyStep(step);
   lobbyModal.hidden = false;
+  warmUpSignalServers();
+}
+
+/** Заранее «будит» свой сигнальный сервер, пока игрок выбирает цвет/код. */
+let signalWarmedUp = false;
+function warmUpSignalServers() {
+  if (signalWarmedUp) return;
+  signalWarmedUp = true;
+
+  for (const server of signalServerCandidates()) {
+    if (server.cloud) continue;
+    const scheme = server.secure ? 'https' : 'http';
+    const port = server.port ? `:${server.port}` : '';
+    const url = `${scheme}://${server.host}${port}${server.path}peerjs/id?key=${encodeURIComponent(server.key)}&_=${Date.now()}`;
+    fetch(url, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+  }
 }
 
 function cancelLobby() {
@@ -1348,7 +1370,7 @@ async function createGame() {
 
   createGameBtn.disabled = true;
   createStatusEl.classList.remove('error');
-  createStatusEl.textContent = 'Создаём игру…';
+  createStatusEl.textContent = `Создаём игру…${signalHint()}`;
   inviteBox.hidden = true;
   leaveSent = false;
 
@@ -1394,7 +1416,7 @@ async function joinGame() {
 
   joinGameBtn.disabled = true;
   joinErrorEl.textContent = '';
-  joinStatusEl.textContent = 'Подключаемся к игре…';
+  joinStatusEl.textContent = `Подключаемся к игре…${signalHint()}`;
   leaveSent = false;
 
   let session = null;
