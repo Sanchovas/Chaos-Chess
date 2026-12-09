@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chaos Chess</title>
-  <link rel="stylesheet" href="style.css?v=7" />
+  <link rel="stylesheet" href="style.css?v=8" />
 </head>
 <body>
   <div class="game-container">
@@ -13,8 +13,6 @@
       <div class="header-right">
         <span id="net-badge" class="net-badge" hidden></span>
         <div id="status" class="status" role="status" aria-live="polite">Ход: белые</div>
-        <button id="draw-toggle" class="btn btn-small" type="button" aria-pressed="false" title="Рисовать стрелки: перетащите с Shift или правой кнопкой. На телефоне удерживайте клетку и потяните.">✎ Стрелки</button>
-        <button id="appearance-btn" class="btn btn-small" type="button">Оформление</button>
         <button id="friend-btn" class="btn btn-small" type="button">С другом</button>
       </div>
     </header>
@@ -38,6 +36,30 @@
             <span>a</span><span>b</span><span>c</span><span>d</span>
             <span>e</span><span>f</span><span>g</span><span>h</span>
           </div>
+        </div>
+        <div class="board-toolrail" role="toolbar" aria-label="Инструменты доски">
+          <button id="draw-toggle" class="tool-btn" type="button" aria-pressed="false" aria-label="Рисовать стрелки" title="Рисовать стрелки: перетащите с Shift или правой кнопкой. На телефоне удерживайте клетку и потяните.">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 19 19 5" />
+              <path d="M11 5h8v8" />
+            </svg>
+          </button>
+          <button id="flip-board" class="tool-btn" type="button" aria-pressed="false" aria-label="Перевернуть доску" title="Перевернуть доску (X)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 4v13" />
+              <path d="m5 7 3-3 3 3" />
+              <path d="M16 20V7" />
+              <path d="m13 17 3 3 3-3" />
+            </svg>
+          </button>
+          <button id="appearance-btn" class="tool-btn" type="button" aria-label="Оформление" title="Оформление: набор фигур и тема доски">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3c-4.97 0-9 3.58-9 8 0 2.21 1.79 4 4 4h1.5c.83 0 1.5.67 1.5 1.5 0 .28-.07.55-.2.79-.17.33-.3.69-.3 1.06 0 .36.29.65.65.65H12c4.97 0 9-4.03 9-9s-4.03-7-9-7Z" />
+              <circle class="dot" cx="7.5" cy="11.5" r="1.2" />
+              <circle class="dot" cx="11.5" cy="7.5" r="1.2" />
+              <circle class="dot" cx="16" cy="9.5" r="1.2" />
+            </svg>
+          </button>
         </div>
       </section>
 
@@ -167,6 +189,6 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="js/peerjs.min.js"></script>
-  <script type="module" src="js/main.js?v=10"></script>
+  <script type="module" src="js/main.js?v=11"></script>
 </body>
 </html>

@@ -19,6 +19,7 @@ const statusEl = document.getElementById('status');
 const netBadgeEl = document.getElementById('net-badge');
 const friendBtn = document.getElementById('friend-btn');
 const appearanceBtn = document.getElementById('appearance-btn');
+const flipBoardBtn = document.getElementById('flip-board');
 const appearanceModal = document.getElementById('appearance-modal');
 const appearanceCloseBtn = document.getElementById('appearance-close');
 const appearanceResetBtn = document.getElementById('appearance-reset');
@@ -708,6 +709,11 @@ function clearBoardMarks() {
   renderMarks();
 }
 
+function toggleBoardOrientation() {
+  orientation = orientation === 'w' ? 'b' : 'w';
+  render();
+}
+
 function toggleDrawMode() {
   drawMode = !drawMode;
 
@@ -744,6 +750,7 @@ function renderHeader() {
     netBadgeEl.textContent = `Вы: ${sideName(onlineColor)}`;
   }
   friendBtn.hidden = Boolean(online) || onlineReady;
+  flipBoardBtn.setAttribute('aria-pressed', String(orientation === 'b'));
 }
 
 function renderMoveList() {
@@ -846,21 +853,35 @@ function renderCaptured() {
   capturedWEl.innerHTML = '';
   capturedBEl.innerHTML = '';
 
-  // Фигуры в ряду группируются по типу: пешки → кони/слоны → ладьи → ферзь.
+  // Фигуры в ряду группируются по типу: пешки → кони → слоны → ладьи → ферзь.
   const whiteTaken = sortCaptured(view.captured.b);
   const blackTaken = sortCaptured(view.captured.w);
 
-  for (const piece of whiteTaken) {
-    capturedWEl.appendChild(createPieceImage(piece, 'captured-piece'));
-  }
-
-  for (const piece of blackTaken) {
-    capturedBEl.appendChild(createPieceImage(piece, 'captured-piece'));
-  }
+  fillCapturedStacks(capturedWEl, whiteTaken);
+  fillCapturedStacks(capturedBEl, blackTaken);
 
   const diff = materialValue(whiteTaken) - materialValue(blackTaken);
   capturedWAdvEl.textContent = diff > 0 ? `+${diff}` : '';
   capturedBAdvEl.textContent = diff < 0 ? `+${-diff}` : '';
+}
+
+/** Раскладывает фигуры стопками по типу, со сдвигом-наложением внутри стопки. */
+function fillCapturedStacks(container, pieces) {
+  for (let i = 0; i < pieces.length; ) {
+    const type = pieces[i][1];
+    const stack = document.createElement('span');
+    stack.className = 'captured-stack';
+
+    while (i < pieces.length && pieces[i][1] === type) {
+      const img = createPieceImage(pieces[i], 'captured-piece');
+      // Первая фигура стопки — сверху, следующие уходят под неё.
+      img.style.zIndex = String(20 - stack.childElementCount);
+      stack.appendChild(img);
+      i += 1;
+    }
+
+    container.appendChild(stack);
+  }
 }
 
 function renderOverlay() {
@@ -1494,6 +1515,7 @@ boardEl.addEventListener(
   true,
 );
 drawToggleBtn.addEventListener('click', toggleDrawMode);
+flipBoardBtn.addEventListener('click', toggleBoardOrientation);
 
 undoBtn.addEventListener('click', requestUndo);
 restartBtn.addEventListener('click', handleRestartButton);
@@ -1615,6 +1637,17 @@ document.addEventListener('keydown', (event) => {
   if (typing) return;
 
   if (!lobbyModal.hidden || !confirmModal.hidden || pendingPromotion) return;
+
+  if (
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    event.key.toLowerCase() === 'x'
+  ) {
+    event.preventDefault();
+    toggleBoardOrientation();
+    return;
+  }
 
   if (event.key === 'ArrowLeft') {
     event.preventDefault();
