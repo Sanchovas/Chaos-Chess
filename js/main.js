@@ -8,6 +8,11 @@ import {
   squareName,
 } from './chessRules.js?v=4';
 import { OnlineGame, parseRoomCode, signalServerCandidates } from './network.js?v=7';
+import {
+  buildPremovePreview,
+  getPremoveMoves,
+  executePremoveChain,
+} from './premove.js?v=1';
 
 const boardEl = document.getElementById('board');
 const boardArrowsEl = document.getElementById('board-arrows');
@@ -266,7 +271,8 @@ let onlineColor = null; // 'w' | 'b'
 let onlineReady = false; // DataChannel открыт
 let pendingUndo = null; // null | 'sent' | 'received'
 let connectionLost = false;
-let pendingPromotion = null; // { from, to }
+let pendingPromotion = null; // { from, to, premove? }
+let premoves = []; // ходы заранее: [{ from, to, promotion }] на предсказанной доске
 let toastTimer = null;
 let leaveSent = false;
 let reviewPly = null; // null — текущая позиция; иначе номер полухода для просмотра
@@ -283,6 +289,25 @@ function isMyTurn() {
   return !onlineReady || state.turn === onlineColor;
 }
 
+/** Цвет, фигурами которого сейчас управляет игрок (в сети — всегда свой). */
+function interactionColor() {
+  return onlineReady && onlineColor ? onlineColor : state.turn;
+}
+
+/** Можно ли ставить ход заранее: сетевая партия и сейчас ход соперника. */
+function isPremoveMode() {
+  return (
+    Boolean(onlineReady && online) &&
+    !connectionLost &&
+    !isReviewing() &&
+    !pendingPromotion &&
+    pendingUndo === null &&
+    state.status === 'playing' &&
+    Boolean(onlineColor) &&
+    state.turn !== onlineColor
+  );
+}
+
 function isReviewing() {
   return reviewPly !== null;
 }
@@ -291,6 +316,13 @@ function isReviewing() {
 function getViewState() {
   if (reviewPly === null) return state;
   return state.history[reviewPly] || state;
+}
+
+/** Легальные ходы выбранной фигуры (с учётом ходов заранее). */
+function getSelectedMoves() {
+  if (!state.selected) return [];
+  if (!isPremoveMode()) return getLegalMoves(state, state.selected);
+  return getPremoveMoves(state, premoves, onlineColor, state.selected);
 }
 
 // ---------- Тексты статуса ----------
@@ -330,7 +362,8 @@ function statusText() {
   const check = isInCheck(state.board, state.turn) ? ' · шах!' : '';
 
   if (onlineReady) {
-    return `${isMyTurn() ? 'Ваш ход' : 'Ход соперника'} · ${sideName(state.turn)}${check}`;
+    const pre = premoves.length ? ` · заранее: ${premoves.length}` : '';
+    return `${isMyTurn() ? 'Ваш ход' : 'Ход соперника'} · ${sideName(state.turn)}${check}${pre}`;
   }
 
   return `Ход: ${sideName(state.turn)}${check}`;
@@ -352,9 +385,16 @@ function render() {
 function renderBoard() {
   const view = getViewState();
   const interactive = !isReviewing();
-  const selectedMoves =
-    interactive && state.selected ? getLegalMoves(state, state.selected) : [];
+  const selectedMoves = interactive ? getSelectedMoves() : [];
   const moveIndex = new Map(selectedMoves.map((move) => [`${move.r},${move.c}`, move]));
+  const premoveFrom = new Set();
+  const premoveTo = new Set();
+  if (interactive) {
+    for (const premove of premoves) {
+      premoveFrom.add(`${premove.from.r},${premove.from.c}`);
+      premoveTo.add(`${premove.to.r},${premove.to.c}`);
+    }
+  }
   const checkedKing = isInCheck(view.board, view.turn)
     ? findKing(view.board, view.turn)
     : null;
@@ -392,6 +432,9 @@ function renderBoard() {
       if (checkedKing && checkedKing.r === r && checkedKing.c === c) {
         cell.classList.add('check');
       }
+
+      if (premoveFrom.has(`${r},${c}`)) cell.classList.add('premove-from');
+      if (premoveTo.has(`${r},${c}`)) cell.classList.add('premove-to');
 
       if (drag && drag.active && drag.from.r === r && drag.from.c === c) {
         cell.classList.add('drag-source');
@@ -618,7 +661,7 @@ function startPendingDrag(event, square) {
   if (!canInteractWithBoard()) return;
 
   const piece = state.board[square.r][square.c];
-  if (!piece || piece[0] !== state.turn) return;
+  if (!piece || piece[0] !== interactionColor()) return;
 
   drag = {
     pointerId: event.pointerId,
@@ -970,12 +1013,22 @@ function fillCapturedStacks(container, pieces) {
     stack.className = 'captured-stack';
 
     while (i < pieces.length && pieces[i][1] === type) {
-      const img = createPieceImage(pieces[i], 'captured-piece');
-      // Чёрные фигуры на тёмной панели плохо видны — даём им светлую подложку.
-      if (pieces[i][0] === 'b') img.classList.add('captured-piece-dark');
+      const piece = pieces[i];
+      let node;
+      if (piece[0] === 'b') {
+        // Под тёмной фигурой — её белый силуэт чуть большего размера (контур).
+        node = document.createElement('span');
+        node.className = 'captured-piece';
+        node.append(
+          createPieceImage(piece, 'captured-piece-base'),
+          createPieceImage(piece, 'captured-piece-front'),
+        );
+      } else {
+        node = createPieceImage(piece, 'captured-piece');
+      }
       // Первая фигура стопки — сверху, следующие уходят под неё.
-      img.style.zIndex = String(20 - stack.childElementCount);
-      stack.appendChild(img);
+      node.style.zIndex = String(20 - stack.childElementCount);
+      stack.appendChild(node);
       i += 1;
     }
 
@@ -1021,8 +1074,8 @@ function canInteractWithBoard() {
   if (isGameOver()) return false;
   if (online && !onlineReady) return false;
   if (pendingUndo) return false;
-  if (!isMyTurn()) return false;
-  return true;
+  if (isMyTurn()) return true;
+  return isPremoveMode();
 }
 
 function handleCellClick(r, c) {
@@ -1032,20 +1085,26 @@ function handleCellClick(r, c) {
   if (!canInteractWithBoard()) return;
 
   const piece = state.board[r][c];
+  const myColor = interactionColor();
 
-  if (piece && piece[0] === state.turn) {
-    if (state.selected && state.selected.r === r && state.selected.c === c) {
+  if (state.selected) {
+    if (state.selected.r === r && state.selected.c === c) {
       state.selected = null;
-    } else {
-      state.selected = { r, c };
+      render();
+      return;
     }
+    // Сначала пробуем ход: при ходах заранее клетка на доске может выглядеть
+    // занятой, хотя на предсказанной позиции она уже пуста.
+    if (tryMove(state.selected, { r, c })) return;
+  }
+
+  if (piece && piece[0] === myColor) {
+    state.selected = { r, c };
     render();
     return;
   }
 
-  if (!state.selected) return;
-
-  if (!tryMove(state.selected, { r, c })) {
+  if (state.selected) {
     state.selected = null;
     render();
   }
@@ -1056,6 +1115,8 @@ function handleCellClick(r, c) {
  * Возвращает false, если ход нелегален.
  */
 function tryMove(from, to) {
+  if (isPremoveMode()) return tryPremove(from, to);
+
   const move = getLegalMoves(state, from).find(
     (candidate) => candidate.r === to.r && candidate.c === to.c,
   );
@@ -1075,11 +1136,59 @@ function tryMove(from, to) {
   return true;
 }
 
+/**
+ * Ставит ход заранее: from — видимая клетка, to — видимая клетка назначения.
+ * Легальность проверяется на предсказанной позиции с учётом очереди.
+ */
+function tryPremove(displayFrom, to) {
+  const preview = buildPremovePreview(state, premoves, onlineColor);
+  const predicted = preview.map.get(`${displayFrom.r},${displayFrom.c}`);
+  if (!predicted) return false;
+
+  const move = getLegalMoves(preview.state, predicted).find(
+    (candidate) => candidate.r === to.r && candidate.c === to.c,
+  );
+  if (!move) return false;
+
+  if (move.promotion) {
+    pendingPromotion = {
+      from: { ...predicted },
+      to: { r: to.r, c: to.c },
+      premove: true,
+    };
+    state.selected = null;
+    showPromotionModal();
+    render();
+    return true;
+  }
+
+  addPremove({ from: { ...predicted }, to: { r: to.r, c: to.c }, promotion: null });
+  return true;
+}
+
+function addPremove(premove) {
+  const wasEmpty = premoves.length === 0;
+  premoves.push(premove);
+  state.selected = null;
+  render();
+
+  if (wasEmpty) {
+    toast('Ход заранее поставлен — он выполнится после хода соперника');
+  }
+}
+
+function clearPremoves(silent = false) {
+  if (premoves.length === 0) return;
+  premoves = [];
+  if (!silent) render();
+}
+
 function commitMove(from, to, promotionType = 'Q') {
   const plyBefore = state.moveLog.length;
   const result = makeMove(state, from, to, promotionType);
   if (!result) return;
 
+  premoves = [];
   clearBoardMarks();
   reviewPly = null;
 
@@ -1112,7 +1221,7 @@ function validSquare(square) {
 // ---------- Превращение пешки ----------
 
 function showPromotionModal() {
-  const color = state.turn;
+  const color = interactionColor();
   promotionOptions.innerHTML = '';
 
   for (const type of PROMOTION_TYPES) {
@@ -1134,9 +1243,14 @@ function showPromotionModal() {
 function choosePromotion(type) {
   if (!pendingPromotion) return;
 
-  const { from, to } = pendingPromotion;
+  const { from, to, premove } = pendingPromotion;
   pendingPromotion = null;
   promotionModal.hidden = true;
+
+  if (premove) {
+    addPremove({ from: { ...from }, to: { ...to }, promotion: type });
+    return;
+  }
 
   commitMove(from, to, type);
 }
@@ -1153,6 +1267,13 @@ function cancelPromotion() {
 
 function requestUndo() {
   if (connectionLost || isReviewing()) return;
+
+  // Пока ход соперника — отмена снимает поставленные заранее ходы.
+  if (premoves.length) {
+    clearPremoves();
+    toast('Ходы заранее отменены');
+    return;
+  }
 
   if (onlineReady && online) {
     if (pendingUndo || state.history.length === 0) return;
@@ -1180,6 +1301,7 @@ function acceptUndoRequest() {
   pendingUndo = null;
   confirmModal.hidden = true;
   reviewPly = null;
+  premoves = [];
   undoMove(state);
   clearBoardMarks();
   render();
@@ -1226,6 +1348,7 @@ function onUndoAccept() {
   if (pendingUndo !== 'sent') return;
   pendingUndo = null;
   reviewPly = null;
+  premoves = [];
   undoMove(state);
   clearBoardMarks();
   render();
@@ -1262,12 +1385,14 @@ function handleConnected() {
   connectionLost = false;
   pendingUndo = null;
   pendingPromotion = null;
+  promotionModal.hidden = true;
   leaveSent = false;
   confirmModal.hidden = true;
   lobbyModal.hidden = true;
 
   orientation = onlineColor === 'b' ? 'b' : 'w';
   reviewPly = null;
+  premoves = [];
   resetState();
   clearBoardMarks();
   render();
@@ -1286,8 +1411,10 @@ function handleConnectionLost() {
   onlineColor = null;
   pendingUndo = null;
   pendingPromotion = null;
+  promotionModal.hidden = true;
   confirmModal.hidden = true;
   reviewPly = null;
+  premoves = [];
 
   if (wasReady) {
     connectionLost = true;
@@ -1341,9 +1468,48 @@ function applyRemoteMove(message) {
   }
 
   pendingPromotion = null;
+  promotionModal.hidden = true;
   // Если игрок просматривал историю, возвращаем его к актуальной позиции.
   reviewPly = null;
   clearBoardMarks();
+
+  if (state.status !== 'playing') {
+    premoves = [];
+    render();
+    return;
+  }
+
+  if (premoves.length) {
+    runPremoveChain();
+  } else {
+    render();
+  }
+}
+
+/** Выполняет первый ход из очереди заранее и отправляет его сопернику. */
+function runPremoveChain() {
+  if (!onlineReady || !online || !onlineColor || premoves.length === 0) return;
+
+  const { played, remaining } = executePremoveChain(state, premoves, onlineColor);
+  premoves = remaining;
+
+  if (played.length === 0) {
+    if (premoves.length === 0) toast('Ход заранее не выполнен');
+    render();
+    return;
+  }
+
+  for (const move of played) {
+    online.send({
+      type: 'move',
+      from: { r: move.from.r, c: move.from.c },
+      to: { r: move.to.r, c: move.to.c },
+      promotion: move.promotion || null,
+      color: onlineColor,
+      ply: move.ply,
+    });
+  }
+
   render();
 }
 
@@ -1358,8 +1524,10 @@ function onPeerBye() {
   onlineColor = null;
   pendingUndo = null;
   pendingPromotion = null;
+  promotionModal.hidden = true;
   confirmModal.hidden = true;
   reviewPly = null;
+  premoves = [];
 
   if (wasReady) {
     connectionLost = true;
@@ -1393,9 +1561,11 @@ function fullReset() {
   pendingPromotion = null;
   connectionLost = false;
   orientation = 'w';
+  promotionModal.hidden = true;
   confirmModal.hidden = true;
   lobbyModal.hidden = true;
   reviewPly = null;
+  premoves = [];
   resetState();
   clearBoardMarks();
   render();
@@ -1727,6 +1897,11 @@ document.addEventListener('keydown', (event) => {
       cancelPromotion();
       return;
     }
+    if (premoves.length) {
+      clearPremoves();
+      toast('Ходы заранее отменены');
+      return;
+    }
     if (boardMarks.length || activeMark) {
       clearBoardMarks();
       return;
@@ -1753,6 +1928,15 @@ document.addEventListener('keydown', (event) => {
   if (!event.ctrlKey && !event.metaKey && !event.altKey && isFlipKey) {
     event.preventDefault();
     if (!event.repeat) toggleBoardOrientation();
+    return;
+  }
+
+  const isDrawKey =
+    event.code === 'KeyD' || key === 'd' || key === 'в';
+
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && isDrawKey) {
+    event.preventDefault();
+    if (!event.repeat) toggleDrawMode();
     return;
   }
 

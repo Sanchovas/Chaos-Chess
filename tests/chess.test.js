@@ -18,6 +18,11 @@ import {
   undoMove,
 } from '../js/chessRules.js';
 import { makeRoomCode, parseRoomCode, parseSignalUrl, signalServerCandidates } from '../js/network.js';
+import {
+  buildPremovePreview,
+  getPremoveMoves,
+  executePremoveChain,
+} from '../js/premove.js';
 
 // ---------- Вспомогательные функции ----------
 
@@ -422,4 +427,153 @@ test('signalServerCandidates: свой сервер из конфига идёт
   assert.equal(list[0].secure, true);
   assert.equal(list[0].path, '/');
   assert.equal(list[1].cloud, true);
+});
+
+// ---------- Ходы заранее (premove) ----------
+
+const premoveTargets = (s, premoves, color, from) =>
+  getPremoveMoves(s, premoves, color, sq(from)).map((m) => squareName(m)).sort();
+
+test('buildPremovePreview: ход заранее меняет предсказанную позицию и карту клеток', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e2: 'wP' },
+    turn: 'b', // сейчас ход соперника
+  });
+
+  const preview = buildPremovePreview(s, [{ from: sq('e2'), to: sq('e4') }], 'w');
+  assert.equal(preview.state.board[4][4], 'wP');
+  assert.deepEqual(preview.map.get('6,4'), sq('e4'));
+  assert.deepEqual(premoveTargets(s, [{ from: sq('e2'), to: sq('e4') }], 'w', 'e2'), ['e5']);
+});
+
+test('buildPremovePreview: цепочка ходов заранее строится по порядку', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e2: 'wP' },
+    turn: 'b',
+  });
+  const premoves = [
+    { from: sq('e2'), to: sq('e4') },
+    { from: sq('e4'), to: sq('e5') },
+  ];
+
+  const preview = buildPremovePreview(s, premoves, 'w');
+  assert.equal(preview.state.board[3][4], 'wP'); // пешка уже на e5
+  assert.deepEqual(preview.map.get('6,4'), sq('e5'));
+  assert.deepEqual(premoveTargets(s, premoves, 'w', 'e2'), ['e6']);
+  // Исходное состояние не изменилось.
+  assert.equal(s.board[6][4], 'wP');
+  assert.equal(s.turn, 'b');
+});
+
+test('buildPremovePreview: битая в цепочке фигура теряет связь с клеткой', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', d1: 'wB', b3: 'bP' },
+    turn: 'b',
+  });
+  const premoves = [{ from: sq('d1'), to: sq('b3') }];
+  const preview = buildPremovePreview(s, premoves, 'w');
+
+  assert.equal(preview.state.board[5][1], 'wB'); // слон на b3
+  assert.deepEqual(preview.map.get('7,3'), sq('b3'));
+  assert.equal(preview.map.has('5,1'), false); // клетка битой чёрной пешки
+});
+
+test('executePremoveChain: выполняется один ход за вызов, остаток ждёт ответа', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e2: 'wP', d7: 'bP' },
+    turn: 'w',
+  });
+  const premoves = [
+    { from: sq('e2'), to: sq('e4') },
+    { from: sq('e4'), to: sq('e5') },
+  ];
+
+  const first = executePremoveChain(s, premoves, 'w');
+  assert.equal(first.played.length, 1);
+  assert.equal(first.played[0].notation, 'e2–e4');
+  assert.equal(first.played[0].ply, 0);
+  assert.equal(first.remaining.length, 1);
+  assert.equal(s.board[4][4], 'wP');
+  assert.equal(s.turn, 'b');
+
+  // Соперник отвечает — очередь продолжается.
+  assert.ok(makeMove(s, sq('d7'), sq('d5')));
+  const second = executePremoveChain(s, first.remaining, 'w');
+  assert.equal(second.played.length, 1);
+  assert.equal(second.played[0].notation, 'e4–e5');
+  assert.equal(second.remaining.length, 0);
+  assert.equal(s.board[3][4], 'wP');
+});
+
+test('executePremoveChain: невозможный ход обрывает всю цепочку', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e2: 'wP', e7: 'bP' },
+    turn: 'w',
+  });
+  const premoves = [
+    { from: sq('e2'), to: sq('e4') },
+    { from: sq('e4'), to: sq('e5') },
+  ];
+
+  const first = executePremoveChain(s, premoves, 'w');
+  assert.equal(first.played.length, 1);
+  assert.equal(first.remaining.length, 1);
+
+  // Соперник запирает поле e5 — второй ход заранее невозможен.
+  assert.ok(makeMove(s, sq('e7'), sq('e5')));
+  const second = executePremoveChain(s, first.remaining, 'w');
+  assert.equal(second.played.length, 0);
+  assert.deepEqual(second.remaining, []);
+  assert.equal(s.turn, 'w'); // ход остался за нами
+});
+
+test('executePremoveChain: битая по пути фигура рвёт цепочку', () => {
+  const s = makeState({
+    pieces: { a1: 'wK', e4: 'wN', h8: 'bK', e8: 'bR' },
+    turn: 'b',
+  });
+
+  // Соперник бьёт коня, который должен был пойти заранее.
+  assert.ok(makeMove(s, sq('e8'), sq('e4')));
+  const result = executePremoveChain(s, [{ from: sq('e4'), to: sq('f6') }], 'w');
+  assert.equal(result.played.length, 0);
+  assert.deepEqual(result.remaining, []);
+});
+
+test('executePremoveChain: не свой ход — очередь не тратится', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK', e2: 'wP' }, turn: 'b' });
+  const premoves = [{ from: sq('e2'), to: sq('e4') }];
+
+  const result = executePremoveChain(s, premoves, 'w');
+  assert.equal(result.played.length, 0);
+  assert.equal(result.remaining.length, 1);
+  assert.equal(s.board[6][4], 'wP');
+});
+
+test('getPremoveMoves: для пустой/чужой клетки ходов нет', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e2: 'wP' },
+    turn: 'b',
+  });
+
+  assert.deepEqual(getPremoveMoves(s, [], 'w', sq('e4')), []);
+  assert.deepEqual(getPremoveMoves(s, [], 'w', sq('e8')), []);
+});
+
+test('buildPremovePreview: одна фигура может идти в цепочке несколько раз', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', g1: 'wN', a2: 'wP', a7: 'bP' },
+    turn: 'b',
+  });
+  const premoves = [
+    { from: sq('g1'), to: sq('f3') },
+    { from: sq('f3'), to: sq('g5') },
+  ];
+
+  const preview = buildPremovePreview(s, premoves, 'w');
+  assert.equal(preview.state.board[3][6], 'wN'); // конь на g5
+  assert.deepEqual(preview.map.get('7,6'), sq('g5'));
+  assert.deepEqual(premoveTargets(s, premoves, 'w', 'g1'), [
+    'e4', 'e6', 'f3', 'f7', 'h3', 'h7',
+  ]);
 });
