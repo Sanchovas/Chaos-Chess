@@ -35,10 +35,10 @@ const moveListEl = document.getElementById('move-list');
 const historyPrevBtn = document.getElementById('history-prev');
 const historyNextBtn = document.getElementById('history-next');
 const historyPositionEl = document.getElementById('history-position');
-const capturedWEl = document.getElementById('captured-w');
-const capturedBEl = document.getElementById('captured-b');
-const capturedWAdvEl = document.getElementById('captured-w-adv');
-const capturedBAdvEl = document.getElementById('captured-b-adv');
+const capturedTopEl = document.getElementById('captured-top');
+const capturedBottomEl = document.getElementById('captured-bottom');
+const capturedTopAdvEl = document.getElementById('captured-top-adv');
+const capturedBottomAdvEl = document.getElementById('captured-bottom-adv');
 const undoBtn = document.getElementById('undo');
 const restartBtn = document.getElementById('restart');
 const promotionModal = document.getElementById('promotion-modal');
@@ -1039,19 +1039,27 @@ function stopReview() {
 
 function renderCaptured() {
   const view = getViewState();
-  capturedWEl.innerHTML = '';
-  capturedBEl.innerHTML = '';
+  capturedTopEl.innerHTML = '';
+  capturedBottomEl.innerHTML = '';
 
   // Фигуры в ряду группируются по типу: пешки → кони → слоны → ладьи → ферзь.
-  const whiteTaken = sortCaptured(view.captured.b);
-  const blackTaken = sortCaptured(view.captured.w);
+  // captured.b — чёрные фигуры, которых съели белые; captured.w — наоборот.
+  const whiteTrophies = sortCaptured(view.captured.b);
+  const blackTrophies = sortCaptured(view.captured.w);
 
-  fillCapturedStacks(capturedWEl, whiteTaken);
-  fillCapturedStacks(capturedBEl, blackTaken);
+  // Верхняя строка принадлежит стороне, которая сейчас сверху.
+  const topIsWhite = orientation === 'b';
+  const topTrophies = topIsWhite ? whiteTrophies : blackTrophies;
+  const bottomTrophies = topIsWhite ? blackTrophies : whiteTrophies;
 
-  const diff = materialValue(whiteTaken) - materialValue(blackTaken);
-  capturedWAdvEl.textContent = diff > 0 ? `+${diff}` : '';
-  capturedBAdvEl.textContent = diff < 0 ? `+${-diff}` : '';
+  fillCapturedStacks(capturedTopEl, topTrophies);
+  fillCapturedStacks(capturedBottomEl, bottomTrophies);
+
+  const diff = materialValue(whiteTrophies) - materialValue(blackTrophies);
+  const topAdv = topIsWhite ? diff : -diff;
+  const bottomAdv = -topAdv;
+  capturedTopAdvEl.textContent = topAdv > 0 ? `+${topAdv}` : '';
+  capturedBottomAdvEl.textContent = bottomAdv > 0 ? `+${bottomAdv}` : '';
 }
 
 /** Раскладывает фигуры стопками по типу, со сдвигом-наложением внутри стопки. */
@@ -1062,19 +1070,7 @@ function fillCapturedStacks(container, pieces) {
     stack.className = 'captured-stack';
 
     while (i < pieces.length && pieces[i][1] === type) {
-      const piece = pieces[i];
-      let node;
-      if (piece[0] === 'b') {
-        // Под тёмной фигурой — её белый силуэт чуть большего размера (контур).
-        node = document.createElement('span');
-        node.className = 'captured-piece';
-        node.append(
-          createPieceImage(piece, 'captured-piece-base'),
-          createPieceImage(piece, 'captured-piece-front'),
-        );
-      } else {
-        node = createPieceImage(piece, 'captured-piece');
-      }
+      const node = createPieceImage(pieces[i], 'captured-piece');
       // Первая фигура стопки — сверху, следующие уходят под неё.
       node.style.zIndex = String(20 - stack.childElementCount);
       stack.appendChild(node);

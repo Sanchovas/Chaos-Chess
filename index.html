@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chaos Chess</title>
-  <link rel="stylesheet" href="style.css?v=15" />
+  <link rel="stylesheet" href="style.css?v=19" />
 </head>
 <body>
   <div class="game-container">
@@ -19,22 +19,32 @@
 
     <main class="layout">
       <section class="board-shell" aria-label="Шахматная доска">
-        <div class="rank-labels" aria-hidden="true">
-          <span>8</span><span>7</span><span>6</span><span>5</span>
-          <span>4</span><span>3</span><span>2</span><span>1</span>
-        </div>
-        <div class="board-column">
-          <div class="board-frame">
-            <div id="board" class="board" role="grid" aria-label="Шахматная доска"></div>
-            <svg id="board-arrows" class="board-arrows" viewBox="0 0 8 8" aria-hidden="true"></svg>
-            <div id="board-overlay" class="board-overlay" hidden>
-              <strong id="overlay-text"></strong>
-              <button id="overlay-restart" class="btn btn-accent" type="button">Новая игра</button>
+        <div class="board-main">
+          <div id="captured-top-bar" class="captured-bar captured-bar-top">
+            <div id="captured-top" class="captured-pieces"></div>
+            <span id="captured-top-adv" class="captured-adv"></span>
+          </div>
+          <div class="board-column">
+            <div class="rank-labels" aria-hidden="true">
+              <span>8</span><span>7</span><span>6</span><span>5</span>
+              <span>4</span><span>3</span><span>2</span><span>1</span>
+            </div>
+            <div class="board-frame">
+              <div id="board" class="board" role="grid" aria-label="Шахматная доска"></div>
+              <svg id="board-arrows" class="board-arrows" viewBox="0 0 8 8" aria-hidden="true"></svg>
+              <div id="board-overlay" class="board-overlay" hidden>
+                <strong id="overlay-text"></strong>
+                <button id="overlay-restart" class="btn btn-accent" type="button">Новая игра</button>
+              </div>
+            </div>
+            <div class="file-labels" aria-hidden="true">
+              <span>a</span><span>b</span><span>c</span><span>d</span>
+              <span>e</span><span>f</span><span>g</span><span>h</span>
             </div>
           </div>
-          <div class="file-labels" aria-hidden="true">
-            <span>a</span><span>b</span><span>c</span><span>d</span>
-            <span>e</span><span>f</span><span>g</span><span>h</span>
+          <div id="captured-bottom-bar" class="captured-bar captured-bar-bottom">
+            <div id="captured-bottom" class="captured-pieces"></div>
+            <span id="captured-bottom-adv" class="captured-adv"></span>
           </div>
         </div>
         <div class="board-toolrail" role="toolbar" aria-label="Инструменты доски">
@@ -75,20 +85,6 @@
             </div>
           </div>
           <div id="move-list" class="move-list"></div>
-        </section>
-
-        <section class="panel">
-          <h2>Съеденные фигуры</h2>
-          <div class="captured-group">
-            <span class="captured-label">Белые</span>
-            <div id="captured-w" class="captured-pieces"></div>
-            <span id="captured-w-adv" class="captured-adv"></span>
-          </div>
-          <div class="captured-group">
-            <span class="captured-label">Чёрные</span>
-            <div id="captured-b" class="captured-pieces"></div>
-            <span id="captured-b-adv" class="captured-adv"></span>
-          </div>
         </section>
 
         <section class="controls">
@@ -190,6 +186,6 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="js/peerjs.min.js"></script>
-  <script type="module" src="js/main.js?v=18"></script>
+  <script type="module" src="js/main.js?v=19"></script>
 </body>
 </html>

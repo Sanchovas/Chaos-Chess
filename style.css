@@ -162,17 +162,20 @@ body {
 .layout {
   --board-size: min(560px, 88vw, 70vh);
   --cell-size: calc(var(--board-size) / 8);
+  /* Рейка инструментов: кнопка 34px + 2×4px отступ + 2×1px рамка. */
+  --rail-size: 44px;
+  /* Единый зазор между крупными блоками: доска, рейка, панели. */
+  --block-gap: 12px;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  /* Тот же зазор, что между доской и панелью инструментов. */
-  gap: 6px;
+  gap: var(--block-gap);
 }
 
 .board-shell {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--block-gap);
   flex-wrap: wrap;
 }
 
@@ -232,25 +235,19 @@ body {
   stroke: none;
 }
 
-@media (max-width: 720px) {
-  .board-shell {
-    justify-content: center;
-  }
-
-  .board-toolrail {
-    flex: 1 0 100%;
-    flex-direction: row;
-    justify-content: center;
-    margin-top: 2px;
-  }
-
-  .tool-btn {
-    width: 40px;
-    height: 40px;
-  }
+.board-main {
+  display: grid;
+  grid-template-rows: auto auto auto;
+  gap: 6px;
+  align-items: start;
 }
 
+/* Цифры рядов не занимают место в раскладке: они висят слева от доски,
+   чтобы ширина блока совпадала с шириной самой доски. */
 .rank-labels {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 6px);
   display: grid;
   grid-template-rows: repeat(8, 1fr);
   height: var(--board-size);
@@ -275,6 +272,9 @@ body {
 }
 
 .board-column {
+  position: relative;
+  grid-column: 1;
+  grid-row: 2;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -504,7 +504,7 @@ html[data-piece-set="rhosgfx"] {
   width: 280px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--block-gap);
 }
 
 .panel {
@@ -564,22 +564,22 @@ html[data-piece-set="rhosgfx"] {
   font-size: 14px;
 }
 
-.captured-group {
+/* Строка съеденных фигур: сверху — трофеи верхней стороны, снизу — нижней. */
+.captured-bar {
+  grid-column: 1;
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-height: 24px;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 2px;
 }
 
-.captured-group + .captured-group {
-  margin-top: 4px;
+.captured-bar-top {
+  grid-row: 1;
 }
 
-.captured-label {
-  width: 48px;
-  font-size: 12px;
-  color: var(--text-dim);
-  flex: 0 0 auto;
+.captured-bar-bottom {
+  grid-row: 3;
 }
 
 .captured-pieces {
@@ -594,7 +594,7 @@ html[data-piece-set="rhosgfx"] {
   font-family: "Segoe UI Symbol", "Segoe UI", sans-serif;
 }
 
-/* Стопка одинаковых фигур: соседние чуть перекрываются, но каждая хорошо видна. */
+/* Стопка одинаковых фигур: соседние заметно перекрываются, но каждая видна. */
 .captured-stack {
   display: flex;
   align-items: center;
@@ -606,7 +606,7 @@ html[data-piece-set="rhosgfx"] {
 }
 
 .captured-stack .captured-piece + .captured-piece {
-  margin-left: -7px;
+  margin-left: -11px;
 }
 
 .captured-piece {
@@ -620,28 +620,6 @@ html[data-piece-set="rhosgfx"] {
 /* Белым фигурам — тонкий тёмный контур, чтобы не сливались с фоном и соседями. */
 img.captured-piece {
   filter: drop-shadow(0 0 0.8px rgba(0, 0, 0, 0.9));
-}
-
-/* Тёмная фигура стоит на белёсом силуэте-подложке: делаем контур заметным. */
-.captured-piece-base,
-.captured-piece-front {
-  position: absolute;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-
-/* Подложка чуть больше фигуры — контур остаётся чётким, без размытия. */
-.captured-piece-base {
-  top: -2px;
-  left: -2px;
-  width: calc(100% + 4px);
-  height: calc(100% + 4px);
-  filter: brightness(0) invert(1);
-}
-
-.captured-piece-front {
-  inset: 0;
 }
 
 .captured-pieces:empty::before {
@@ -665,7 +643,7 @@ img.captured-piece {
 
 .controls {
   display: flex;
-  gap: 10px;
+  gap: var(--block-gap);
 }
 
 .btn {
@@ -822,11 +800,18 @@ img.captured-piece {
   .layout {
     flex-direction: column;
     align-items: center;
-    gap: 22px;
+    gap: 18px;
   }
 
+  /* Доска центрируется по самой себе, а рейка остаётся сбоку:
+     отступ слева компенсирует её ширину и зазор. */
+  .board-shell {
+    padding-left: calc(var(--rail-size) + var(--block-gap));
+  }
+
+  /* Нижние панели по ширине доски и по её центру. */
   .sidebar {
-    width: min(calc(var(--board-size) + 22px), 100%);
+    width: min(var(--board-size), 100%);
   }
 
   .move-list {
@@ -853,10 +838,6 @@ img.captured-piece {
   .promotion-btn img {
     width: 42px;
     height: 42px;
-  }
-
-  .captured-label {
-    width: 44px;
   }
 }
 
@@ -1417,5 +1398,26 @@ img.captured-piece {
 
   .piece-set-options {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  /* Рейка уходит под доску — компенсирующий отступ больше не нужен. */
+  .board-shell {
+    justify-content: center;
+    padding-left: 0;
+  }
+
+  .board-toolrail {
+    flex: 0 0 auto;
+    width: var(--board-size);
+    max-width: 100%;
+    flex-direction: row;
+    justify-content: center;
+  }
+
+  .tool-btn {
+    width: 40px;
+    height: 40px;
   }
 }
