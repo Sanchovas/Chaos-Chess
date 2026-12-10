@@ -166,6 +166,8 @@ body {
   --rail-size: 44px;
   /* Единый зазор между крупными блоками: доска, рейка, панели. */
   --block-gap: 12px;
+  /* Небольшой зазор до строк со съеденными фигурами. */
+  --bar-gap: 2px;
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -179,7 +181,11 @@ body {
   flex-wrap: wrap;
 }
 
+/* Рейка стоит во втором ряду сетки — ровно на уровне доски,
+   а не на уровне строки со съеденными фигурами. */
 .board-toolrail {
+  grid-column: 2;
+  grid-row: 2;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -237,8 +243,9 @@ body {
 
 .board-main {
   display: grid;
+  grid-template-columns: var(--board-size) var(--rail-size);
   grid-template-rows: auto auto auto;
-  gap: 6px;
+  gap: var(--bar-gap) var(--block-gap);
   align-items: start;
 }
 
@@ -277,7 +284,7 @@ body {
   grid-row: 2;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .board-frame {
@@ -423,10 +430,14 @@ body {
 .cell.circled::before {
   content: "";
   position: absolute;
-  inset: 0;
+  top: 50%;
+  left: 50%;
+  width: 84%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
   z-index: var(--layer-field);
   border-radius: 50%;
-  border: calc(var(--cell-size) * 0.07) solid var(--circle-color);
+  border: calc(var(--cell-size) * 0.06) solid var(--circle-color);
   background: var(--circle-fill);
   pointer-events: none;
 }
@@ -622,12 +633,6 @@ img.captured-piece {
   filter: drop-shadow(0 0 0.8px rgba(0, 0, 0, 0.9));
 }
 
-.captured-pieces:empty::before {
-  content: "—";
-  color: var(--text-dim);
-  font-size: 14px;
-}
-
 .captured-adv {
   margin-left: auto;
   flex: 0 0 auto;
@@ -800,7 +805,7 @@ img.captured-piece {
   .layout {
     flex-direction: column;
     align-items: center;
-    gap: 18px;
+    gap: var(--block-gap);
   }
 
   /* Доска центрируется по самой себе, а рейка остаётся сбоку:
@@ -952,7 +957,7 @@ img.captured-piece {
 .color-options {
   display: flex;
   gap: 8px;
-  margin: 4px 0 14px;
+  margin: 0 0 14px;
   flex-wrap: wrap;
 }
 
@@ -1012,7 +1017,7 @@ img.captured-piece {
   font-family: ui-monospace, Consolas, "Courier New", monospace;
   font-size: 12px;
   line-height: 1.45;
-  resize: vertical;
+  resize: none;
   word-break: break-all;
 }
 
@@ -1033,6 +1038,10 @@ img.captured-piece {
   font-size: 13px;
   line-height: 1.45;
   white-space: pre-wrap;
+}
+
+.lobby-status:empty {
+  display: none;
 }
 
 .lobby-status.error {
@@ -1071,23 +1080,6 @@ img.captured-piece {
   margin-top: 18px;
 }
 
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: 28px;
-  z-index: 200;
-  transform: translateX(-50%);
-  max-width: min(90vw, 520px);
-  padding: 11px 18px;
-  border-radius: 10px;
-  border: 1px solid #3d3d55;
-  background: #101018;
-  color: var(--text);
-  font-size: 14px;
-  text-align: center;
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
-}
-
 @media (max-width: 600px) {
   .app-header {
     flex-direction: column;
@@ -1101,8 +1093,15 @@ img.captured-piece {
     padding: 20px 18px;
   }
 
+  .color-options {
+    flex-wrap: nowrap;
+  }
+
   .color-option {
-    min-width: calc(50% - 4px);
+    min-width: 0;
+    padding: 8px 6px;
+    gap: 5px;
+    font-size: 13px;
   }
 
   .copy-row {
@@ -1136,20 +1135,14 @@ img.captured-piece {
   width: 100%;
 }
 
-#invite-box,
 #join-answer-box {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-#invite-box .field-label,
-#join-answer-box .field-label {
-  margin-top: 4px;
-}
-
 .lobby-back {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .panel-head {
@@ -1324,14 +1317,6 @@ img.captured-piece {
   font-weight: 600;
 }
 
-.piece-set-license {
-  font-size: 11px;
-  color: var(--text-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .board-theme-options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
@@ -1383,14 +1368,6 @@ img.captured-piece {
   background: var(--dark);
 }
 
-.appearance-credit {
-  margin: 16px 0 0;
-  min-height: 17px;
-  color: var(--text-dim);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
 @media (max-width: 600px) {
   .appearance-card {
     padding: 20px 18px;
@@ -1408,12 +1385,20 @@ img.captured-piece {
     padding-left: 0;
   }
 
+  .board-main {
+    display: flex;
+    flex-direction: column;
+  }
+
   .board-toolrail {
     flex: 0 0 auto;
     width: var(--board-size);
     max-width: 100%;
     flex-direction: row;
     justify-content: center;
+    /* Ряд строк с фигурами использует маленький зазор,
+       а до рейки выдерживаем общий отступ. */
+    margin-top: calc(var(--block-gap) - var(--bar-gap));
   }
 
   .tool-btn {

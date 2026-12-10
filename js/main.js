@@ -30,7 +30,6 @@ const appearanceCloseBtn = document.getElementById('appearance-close');
 const appearanceResetBtn = document.getElementById('appearance-reset');
 const pieceSetOptionsEl = document.getElementById('piece-set-options');
 const boardThemeOptionsEl = document.getElementById('board-theme-options');
-const appearanceCreditEl = document.getElementById('appearance-credit');
 const moveListEl = document.getElementById('move-list');
 const historyPrevBtn = document.getElementById('history-prev');
 const historyNextBtn = document.getElementById('history-next');
@@ -64,7 +63,6 @@ const joinCodeEl = document.getElementById('join-code');
 const joinGameBtn = document.getElementById('join-game');
 const joinStatusEl = document.getElementById('join-status');
 const joinErrorEl = document.getElementById('join-error');
-const toastEl = document.getElementById('toast');
 
 const rankLabels = [...document.querySelectorAll('.rank-labels span')];
 const fileLabels = [...document.querySelectorAll('.file-labels span')];
@@ -196,10 +194,7 @@ function renderAppearanceOptions() {
     const name = document.createElement('span');
     name.className = 'piece-set-name';
     name.textContent = set.name;
-    const license = document.createElement('span');
-    license.className = 'piece-set-license';
-    license.textContent = `${set.author} · ${set.license}`;
-    meta.append(name, license);
+    meta.append(name);
     button.append(preview, meta);
 
     button.addEventListener('click', () => {
@@ -239,11 +234,6 @@ function renderAppearanceOptions() {
     });
     boardThemeOptionsEl.appendChild(button);
   }
-
-  const set = PIECE_SETS[appearance.pieceSet];
-  appearanceCreditEl.textContent =
-    `Фигуры: ${set.name} © ${set.author}, ${set.license}. ` +
-    'Наборы взяты из открытого репозитория Lichess.';
 }
 
 function openAppearance() {
@@ -273,7 +263,6 @@ let pendingUndo = null; // null | 'sent' | 'received'
 let connectionLost = false;
 let pendingPromotion = null; // { from, to, premove? }
 let premoves = []; // ходы заранее: [{ from, to, promotion }] на предсказанной доске
-let toastTimer = null;
 let leaveSent = false;
 let reviewPly = null; // null — текущая позиция; иначе номер полухода для просмотра
 
@@ -1638,14 +1627,8 @@ function handleOverlayButton() {
 
 // ---------- Лобби ----------
 
-function toast(message) {
-  toastEl.textContent = message;
-  toastEl.hidden = false;
-  if (toastTimer !== null) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastEl.hidden = true;
-    toastTimer = null;
-  }, 3200);
+function toast() {
+  // Всплывающие уведомления снизу отключены.
 }
 
 async function copyText(text) {
@@ -1758,8 +1741,6 @@ async function createGame() {
     inviteLinkEl.value = buildInviteLink(code);
     inviteBox.hidden = false;
     createGameBtn.hidden = true;
-    createStatusEl.textContent =
-      'Игра создана. Отправьте другу ссылку или код — подключение начнётся автоматически.';
   } catch (error) {
     if (online === session) {
       online = null;
