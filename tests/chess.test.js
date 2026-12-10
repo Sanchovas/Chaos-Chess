@@ -16,12 +16,15 @@ import {
   computeStatus,
   makeMove,
   undoMove,
+  agreeDraw,
+  resignGame,
 } from '../js/chessRules.js';
 import { makeRoomCode, parseRoomCode, parseSignalUrl, signalServerCandidates } from '../js/network.js';
 import {
   buildPremovePreview,
   getPremoveMoves,
   executePremoveChain,
+  isPremoveReversal,
 } from '../js/premove.js';
 
 // ---------- Вспомогательные функции ----------
@@ -300,6 +303,28 @@ test('findKing: находит короля и возвращает null при 
   assert.equal(findKing(empty.board, 'w'), null);
 });
 
+test('Ничья по договорённости: партия завершается и ходы блокируются', () => {
+  resetState();
+  assert.equal(agreeDraw(state), true);
+  assert.equal(state.status, 'draw-agreed');
+  assert.equal(makeMove(state, sq('e2'), sq('e4')), null);
+  assert.equal(agreeDraw(state), false);
+});
+
+test('Сдача: победа достаётся сопернику, ходы блокируются', () => {
+  resetState();
+  assert.equal(resignGame(state, 'b'), true);
+  assert.equal(state.status, 'resign-b');
+  assert.equal(makeMove(state, sq('e2'), sq('e4')), null);
+  assert.equal(resignGame(state, 'w'), false);
+
+  resetState();
+  assert.equal(resignGame(state, 'x'), false);
+  assert.equal(state.status, 'playing');
+  assert.equal(resignGame(state, 'w'), true);
+  assert.equal(state.status, 'resign-w');
+});
+
 test('undoMove: полностью восстанавливает позицию', () => {
   resetState();
   makeMove(state, sq('e2'), sq('e4'));
@@ -576,4 +601,33 @@ test('buildPremovePreview: одна фигура может идти в цепо
   assert.deepEqual(premoveTargets(s, premoves, 'w', 'g1'), [
     'e4', 'e6', 'f3', 'f7', 'h3', 'h7',
   ]);
+});
+
+test('isPremoveReversal: возврат фигуры отменяет последний ход заранее', () => {
+  const premoves = [{ from: sq('e2'), to: sq('e4') }];
+  assert.equal(isPremoveReversal(premoves, sq('e4'), sq('e2')), true);
+  // Другой ход той же фигуры — это не возврат.
+  assert.equal(isPremoveReversal(premoves, sq('e4'), sq('e5')), false);
+  // Не та фигура.
+  assert.equal(isPremoveReversal(premoves, sq('d4'), sq('d2')), false);
+  assert.equal(isPremoveReversal([], sq('e4'), sq('e2')), false);
+});
+
+test('isPremoveReversal: отменяется только последний ход цепочки', () => {
+  const premoves = [
+    { from: sq('e2'), to: sq('e4') },
+    { from: sq('g1'), to: sq('f3') },
+  ];
+  assert.equal(isPremoveReversal(premoves, sq('f3'), sq('g1')), true);
+  // Пешка двигалась раньше — её возврат не снимает последний ход коня.
+  assert.equal(isPremoveReversal(premoves, sq('e4'), sq('e2')), false);
+});
+
+test('isPremoveReversal: в цепочке одной фигуры возврат снимает один шаг', () => {
+  const premoves = [
+    { from: sq('g1'), to: sq('f3') },
+    { from: sq('f3'), to: sq('g5') },
+  ];
+  assert.equal(isPremoveReversal(premoves, sq('g5'), sq('f3')), true);
+  assert.equal(isPremoveReversal(premoves, sq('g5'), sq('g1')), false);
 });

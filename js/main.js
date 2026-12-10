@@ -1,4 +1,4 @@
-import { state, resetState } from './state.js?v=4';
+import { state, resetState } from './state.js?v=5';
 import {
   getLegalMoves,
   makeMove,
@@ -6,16 +6,20 @@ import {
   isInCheck,
   findKing,
   squareName,
-} from './chessRules.js?v=4';
+  agreeDraw,
+  resignGame,
+} from './chessRules.js?v=5';
 import { OnlineGame, parseRoomCode, signalServerCandidates } from './network.js?v=7';
 import {
   buildPremovePreview,
   getPremoveMoves,
   executePremoveChain,
-} from './premove.js?v=1';
+  isPremoveReversal,
+} from './premove.js?v=3';
 
 const boardEl = document.getElementById('board');
 const boardArrowsEl = document.getElementById('board-arrows');
+const undoPremoveBtn = document.getElementById('undo-premove');
 const drawToggleBtn = document.getElementById('draw-toggle');
 const boardOverlayEl = document.getElementById('board-overlay');
 const overlayTextEl = document.getElementById('overlay-text');
@@ -39,6 +43,7 @@ const capturedBottomEl = document.getElementById('captured-bottom');
 const capturedTopAdvEl = document.getElementById('captured-top-adv');
 const capturedBottomAdvEl = document.getElementById('captured-bottom-adv');
 const undoBtn = document.getElementById('undo');
+const offerDrawBtn = document.getElementById('offer-draw');
 const restartBtn = document.getElementById('restart');
 const promotionModal = document.getElementById('promotion-modal');
 const promotionOptions = document.getElementById('promotion-options');
@@ -260,6 +265,10 @@ let online = null; // активная P2P-сессия (может быть е�
 let onlineColor = null; // 'w' | 'b'
 let onlineReady = false; // DataChannel открыт
 let pendingUndo = null; // null | 'sent' | 'received'
+let pendingDraw = null; // null | 'sent' | 'received'
+let undoLocked = false; // запрос отклонён — повтор только после следующего хода
+let drawLocked = false; // предложение отклонено — повтор только после следующего хода
+let confirmKind = null; // null | 'undo' | 'draw' | 'resign'
 let connectionLost = false;
 let pendingPromotion = null; // { from, to, premove? }
 let premoves = []; // ходы заранее: [{ from, to, promotion }] на предсказанной доске
@@ -354,6 +363,14 @@ function resultText() {
       return 'Ничья: правило 50 ходов';
     case 'draw-repetition':
       return 'Ничья: троекратное повторение';
+    case 'draw-agreed':
+      return 'Ничья по договорённости';
+    case 'resign-w':
+    case 'resign-b': {
+      const loser = state.status === 'resign-w' ? 'w' : 'b';
+      if (onlineReady) return loser === onlineColor ? 'Вы сдались' : 'Соперник сдался';
+      return `Сдались ${sideName(loser)}`;
+    }
     default:
       return '';
   }
@@ -362,6 +379,7 @@ function resultText() {
 function statusText() {
   if (connectionLost) return 'Соперник отключился';
   if (pendingUndo === 'sent') return 'Ожидание отмены хода…';
+  if (pendingDraw === 'sent') return 'Ожидание ответа на ничью…';
   if (isReviewing()) {
     return reviewPly === 0
       ? 'Просмотр: начальная позиция'
@@ -1080,7 +1098,7 @@ function renderOverlay() {
 
   if (isGameOver() && !isReviewing()) {
     overlayTextEl.textContent = statusText();
-    overlayRestartBtn.textContent = onlineReady ? 'Покинуть партию' : 'Новая игра';
+    overlayRestartBtn.textContent = 'Новая игра';
     boardOverlayEl.hidden = false;
     return;
   }
@@ -1089,14 +1107,30 @@ function renderOverlay() {
 }
 
 function renderControls() {
+  const onlinePlaying = onlineReady && !connectionLost;
+  const drawAvailable = onlinePlaying && !isGameOver();
+
   undoBtn.disabled =
     state.history.length === 0 ||
     pendingUndo !== null ||
+    pendingDraw !== null ||
+    undoLocked ||
     connectionLost ||
     isReviewing() ||
     (online !== null && !onlineReady);
 
-  restartBtn.textContent = onlineReady && !connectionLost ? 'Покинуть партию' : 'Новая игра';
+  undoPremoveBtn.disabled = premoves.length === 0 || pendingPromotion !== null;
+
+  offerDrawBtn.hidden = !onlinePlaying;
+  offerDrawBtn.disabled =
+    !drawAvailable ||
+    pendingUndo !== null ||
+    pendingDraw !== null ||
+    drawLocked;
+  offerDrawBtn.textContent =
+    pendingDraw === 'sent' ? 'Ничья: ждём…' : '½ Ничья';
+
+  restartBtn.textContent = onlinePlaying && !isGameOver() ? 'Сдаться' : 'Новая игра';
 }
 
 // ---------- Взаимодействие с доской ----------
@@ -1183,6 +1217,14 @@ function tryPremove(displayFrom, to) {
   const predicted = preview.map.get(`${displayFrom.r},${displayFrom.c}`);
   if (!predicted) return false;
 
+  // Возврат только что сдвинутой фигуры на её клетку отменяет этот ход заранее,
+  // а не добавляет обратный ход в цепочку. Проверяем до поиска легальных ходов:
+  // пешка назад не ходит, но отменить свой ход заранее всё равно можно.
+  if (isPremoveReversal(premoves, predicted, to)) {
+    undoLastPremove();
+    return true;
+  }
+
   const move = getLegalMoves(preview.state, predicted).find(
     (candidate) => candidate.r === to.r && candidate.c === to.c,
   );
@@ -1221,6 +1263,15 @@ function clearPremoves(silent = false) {
   if (!silent) render();
 }
 
+function undoLastPremove() {
+  if (premoves.length === 0) return false;
+  premoves.pop();
+  state.selected = null;
+  render();
+  toast('Последний ход заранее отменён');
+  return true;
+}
+
 function commitMove(from, to, promotionType = 'Q') {
   const plyBefore = state.moveLog.length;
   const result = makeMove(state, from, to, promotionType);
@@ -1229,6 +1280,7 @@ function commitMove(from, to, promotionType = 'Q') {
   premoves = [];
   clearBoardMarks();
   reviewPly = null;
+  noteMovePlayed();
 
   if (onlineReady && online) {
     online.send({
@@ -1241,6 +1293,7 @@ function commitMove(from, to, promotionType = 'Q') {
     });
   }
 
+  if (state.status !== 'playing') pendingDraw = null;
   render();
 }
 
@@ -1301,6 +1354,57 @@ function cancelPromotion() {
   render();
 }
 
+// ---------- Подтверждения ----------
+
+function showConfirm(kind, title, text, yesLabel, noLabel) {
+  confirmKind = kind;
+  confirmTitle.textContent = title;
+  confirmText.textContent = text;
+  confirmYesBtn.textContent = yesLabel;
+  confirmNoBtn.textContent = noLabel;
+  confirmModal.hidden = false;
+}
+
+function closeConfirm() {
+  confirmKind = null;
+  confirmModal.hidden = true;
+}
+
+function handleConfirmYes() {
+  if (confirmKind === 'undo') {
+    acceptUndoRequest();
+    return;
+  }
+  if (confirmKind === 'draw') {
+    acceptDrawRequest();
+    return;
+  }
+  if (confirmKind === 'resign') {
+    performSurrender();
+    return;
+  }
+  closeConfirm();
+}
+
+function handleConfirmNo() {
+  if (confirmKind === 'undo') {
+    declineUndoRequest();
+    return;
+  }
+  if (confirmKind === 'draw') {
+    declineDrawRequest();
+    return;
+  }
+  closeConfirm();
+  render();
+}
+
+/** Любой сыгранный ход разрешает новый запрос после отказа. */
+function noteMovePlayed() {
+  undoLocked = false;
+  drawLocked = false;
+}
+
 // ---------- Отмена хода ----------
 
 function requestUndo() {
@@ -1314,7 +1418,7 @@ function requestUndo() {
   }
 
   if (onlineReady && online) {
-    if (pendingUndo || state.history.length === 0) return;
+    if (pendingUndo || pendingDraw || undoLocked || state.history.length === 0) return;
     if (!online.send({ type: 'undo-request' })) {
       toast('Нет соединения с соперником');
       return;
@@ -1337,7 +1441,7 @@ function acceptUndoRequest() {
 
   online.send({ type: 'undo-accept' });
   pendingUndo = null;
-  confirmModal.hidden = true;
+  closeConfirm();
   reviewPly = null;
   premoves = [];
   undoMove(state);
@@ -1347,17 +1451,21 @@ function acceptUndoRequest() {
 }
 
 function declineUndoRequest() {
-  if (pendingUndo !== 'received' || !online) return;
+  if (pendingUndo !== 'received' || !online) {
+    closeConfirm();
+    render();
+    return;
+  }
 
   online.send({ type: 'undo-decline' });
   pendingUndo = null;
-  confirmModal.hidden = true;
+  closeConfirm();
   render();
   toast('Вы отклонили отмену хода');
 }
 
 function onUndoRequest() {
-  if (!onlineReady) return;
+  if (!onlineReady || connectionLost) return;
 
   if (pendingPromotion) {
     online.send({ type: 'undo-decline' });
@@ -1368,17 +1476,19 @@ function onUndoRequest() {
     return;
   }
   if (pendingUndo === 'received') return;
-  if (state.history.length === 0) {
+  if (pendingDraw !== null || confirmKind !== null || isGameOver() || state.history.length === 0) {
     online.send({ type: 'undo-decline' });
     return;
   }
 
   pendingUndo = 'received';
-  confirmTitle.textContent = 'Запрос на отмену хода';
-  confirmText.textContent = 'Соперник просит отменить последний ход. Разрешить?';
-  confirmYesBtn.textContent = 'Разрешить';
-  confirmNoBtn.textContent = 'Отклонить';
-  confirmModal.hidden = false;
+  showConfirm(
+    'undo',
+    'Запрос на отмену хода',
+    'Соперник просит отменить последний ход. Разрешить?',
+    'Разрешить',
+    'Отклонить',
+  );
   render();
 }
 
@@ -1396,8 +1506,147 @@ function onUndoAccept() {
 function onUndoDecline() {
   if (pendingUndo !== 'sent') return;
   pendingUndo = null;
+  undoLocked = true;
   render();
-  toast('Соперник отклонил отмену хода');
+  toast('Соперник отклонил отмену хода. Повторить можно после следующего хода');
+}
+
+// ---------- Ничья ----------
+
+function requestDraw() {
+  if (!onlineReady || !online || connectionLost || isGameOver()) return;
+  if (pendingUndo !== null || pendingDraw !== null || drawLocked) return;
+
+  if (!online.send({ type: 'draw-request' })) {
+    toast('Нет соединения с соперником');
+    return;
+  }
+  pendingDraw = 'sent';
+  render();
+  toast('Предложение ничьей отправлено сопернику');
+}
+
+function finishAgreedDraw() {
+  if (!agreeDraw(state)) {
+    closeConfirm();
+    render();
+    return;
+  }
+
+  pendingUndo = null;
+  pendingDraw = null;
+  closeConfirm();
+  premoves = [];
+  reviewPly = null;
+  clearBoardMarks();
+  render();
+  toast('Ничья по договорённости');
+}
+
+function acceptDrawRequest() {
+  if (pendingDraw !== 'received' || !online) return;
+
+  online.send({ type: 'draw-accept' });
+  finishAgreedDraw();
+}
+
+function declineDrawRequest() {
+  if (pendingDraw !== 'received' || !online) {
+    closeConfirm();
+    render();
+    return;
+  }
+
+  online.send({ type: 'draw-decline' });
+  pendingDraw = null;
+  closeConfirm();
+  render();
+  toast('Вы отклонили ничью');
+}
+
+function onDrawRequest() {
+  if (!onlineReady || connectionLost) return;
+
+  if (pendingDraw === 'sent') {
+    online.send({ type: 'draw-accept' });
+    finishAgreedDraw();
+    return;
+  }
+  if (pendingDraw === 'received') return;
+  if (pendingUndo !== null || confirmKind !== null || isGameOver()) {
+    online.send({ type: 'draw-decline' });
+    return;
+  }
+
+  pendingDraw = 'received';
+  showConfirm(
+    'draw',
+    'Предложение ничьей',
+    'Соперник предлагает ничью. Согласиться?',
+    'Согласиться',
+    'Отклонить',
+  );
+  render();
+}
+
+function onDrawAccept() {
+  if (pendingDraw !== 'sent') return;
+  finishAgreedDraw();
+}
+
+function onDrawDecline() {
+  if (pendingDraw !== 'sent') return;
+  pendingDraw = null;
+  drawLocked = true;
+  render();
+  toast('Соперник отклонил ничью. Повторить можно после следующего хода');
+}
+
+// ---------- Сдача ----------
+
+function requestSurrender() {
+  if (!onlineReady || !online || connectionLost || isGameOver()) return;
+  showConfirm(
+    'resign',
+    'Сдаться?',
+    'Партия завершится победой соперника.',
+    'Сдаться',
+    'Отмена',
+  );
+}
+
+function performSurrender() {
+  if (!onlineReady || !online || !onlineColor || connectionLost || isGameOver()) {
+    closeConfirm();
+    render();
+    return;
+  }
+
+  online.send({ type: 'resign', color: onlineColor });
+  finishResignation(onlineColor);
+}
+
+function finishResignation(color) {
+  if (!resignGame(state, color)) {
+    closeConfirm();
+    render();
+    return;
+  }
+
+  pendingUndo = null;
+  pendingDraw = null;
+  closeConfirm();
+  premoves = [];
+  reviewPly = null;
+  clearBoardMarks();
+  render();
+  toast(color === onlineColor ? 'Вы сдались' : 'Соперник сдался');
+}
+
+function onResign(color) {
+  if (!onlineReady || connectionLost) return;
+  if ((color !== 'w' && color !== 'b') || color === onlineColor) return;
+  finishResignation(color);
 }
 
 // ---------- Сеть ----------
@@ -1422,10 +1671,13 @@ function handleConnected() {
   onlineReady = true;
   connectionLost = false;
   pendingUndo = null;
+  pendingDraw = null;
+  undoLocked = false;
+  drawLocked = false;
   pendingPromotion = null;
   promotionModal.hidden = true;
   leaveSent = false;
-  confirmModal.hidden = true;
+  closeConfirm();
   lobbyModal.hidden = true;
 
   orientation = onlineColor === 'b' ? 'b' : 'w';
@@ -1448,9 +1700,12 @@ function handleConnectionLost() {
   onlineReady = false;
   onlineColor = null;
   pendingUndo = null;
+  pendingDraw = null;
+  undoLocked = false;
+  drawLocked = false;
   pendingPromotion = null;
   promotionModal.hidden = true;
-  confirmModal.hidden = true;
+  closeConfirm();
   reviewPly = null;
   premoves = [];
 
@@ -1481,6 +1736,18 @@ function handleNetMessage(message) {
     case 'undo-decline':
       onUndoDecline();
       break;
+    case 'draw-request':
+      onDrawRequest();
+      break;
+    case 'draw-accept':
+      onDrawAccept();
+      break;
+    case 'draw-decline':
+      onDrawDecline();
+      break;
+    case 'resign':
+      onResign(message.color);
+      break;
     case 'bye':
       onPeerBye();
       break;
@@ -1510,9 +1777,14 @@ function applyRemoteMove(message) {
   // Если игрок просматривал историю, возвращаем его к актуальной позиции.
   reviewPly = null;
   clearBoardMarks();
+  noteMovePlayed();
+  // Соперник ответил ходом, а не согласием: запрос считается отклонённым.
+  if (pendingUndo === 'sent') pendingUndo = null;
+  if (pendingDraw === 'sent') pendingDraw = null;
 
   if (state.status !== 'playing') {
     premoves = [];
+    pendingDraw = null;
     render();
     return;
   }
@@ -1536,6 +1808,9 @@ function runPremoveChain() {
     render();
     return;
   }
+
+  noteMovePlayed();
+  if (state.status !== 'playing') pendingDraw = null;
 
   for (const move of played) {
     online.send({
@@ -1561,9 +1836,12 @@ function onPeerBye() {
   onlineReady = false;
   onlineColor = null;
   pendingUndo = null;
+  pendingDraw = null;
+  undoLocked = false;
+  drawLocked = false;
   pendingPromotion = null;
   promotionModal.hidden = true;
-  confirmModal.hidden = true;
+  closeConfirm();
   reviewPly = null;
   premoves = [];
 
@@ -1596,11 +1874,14 @@ function fullReset() {
   onlineReady = false;
   onlineColor = null;
   pendingUndo = null;
+  pendingDraw = null;
+  undoLocked = false;
+  drawLocked = false;
   pendingPromotion = null;
   connectionLost = false;
   orientation = 'w';
   promotionModal.hidden = true;
-  confirmModal.hidden = true;
+  closeConfirm();
   lobbyModal.hidden = true;
   reviewPly = null;
   premoves = [];
@@ -1610,6 +1891,10 @@ function fullReset() {
 }
 
 function handleRestartButton() {
+  if (onlineReady && !connectionLost && !isGameOver()) {
+    requestSurrender();
+    return;
+  }
   if (onlineReady) {
     leaveOnline();
     return;
@@ -1826,6 +2111,8 @@ drawToggleBtn.addEventListener('click', toggleDrawMode);
 flipBoardBtn.addEventListener('click', toggleBoardOrientation);
 
 undoBtn.addEventListener('click', requestUndo);
+undoPremoveBtn.addEventListener('click', undoLastPremove);
+offerDrawBtn.addEventListener('click', requestDraw);
 restartBtn.addEventListener('click', handleRestartButton);
 overlayRestartBtn.addEventListener('click', handleOverlayButton);
 
@@ -1840,8 +2127,8 @@ moveListEl.addEventListener('click', (event) => {
   goToPly(ply + 1);
 });
 
-confirmYesBtn.addEventListener('click', acceptUndoRequest);
-confirmNoBtn.addEventListener('click', declineUndoRequest);
+confirmYesBtn.addEventListener('click', handleConfirmYes);
+confirmNoBtn.addEventListener('click', handleConfirmNo);
 
 friendBtn.addEventListener('click', () => openLobby('choose'));
 lobbyCloseBtn.addEventListener('click', cancelLobby);
@@ -1912,7 +2199,7 @@ document.addEventListener('keydown', (event) => {
 
   if (event.key === 'Escape') {
     if (!confirmModal.hidden) {
-      declineUndoRequest();
+      handleConfirmNo();
       return;
     }
     if (!appearanceModal.hidden) {
@@ -1967,6 +2254,15 @@ document.addEventListener('keydown', (event) => {
   if (!event.ctrlKey && !event.metaKey && !event.altKey && isDrawKey) {
     event.preventDefault();
     if (!event.repeat) toggleDrawMode();
+    return;
+  }
+
+  const isUndoPremoveKey =
+    event.code === 'KeyZ' || key === 'z' || key === 'я';
+
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && isUndoPremoveKey) {
+    event.preventDefault();
+    if (!event.repeat) undoLastPremove();
     return;
   }
 

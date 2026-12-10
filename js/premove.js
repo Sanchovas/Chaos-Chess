@@ -1,7 +1,7 @@
 // Ходы заранее (premove): предпросмотр цепочки и её поочерёдное исполнение.
 // Чистые функции без DOM — покрываются консольными тестами.
 
-import { getLegalMoves, makeMove } from './chessRules.js?v=4';
+import { getLegalMoves, makeMove } from './chessRules.js?v=5';
 
 export function sameSquare(a, b) {
   return Boolean(a && b && a.r === b.r && a.c === b.c);
@@ -78,6 +78,16 @@ export function getPremoveMoves(state, premoves, color, displayFrom) {
   if (!predicted) return [];
 
   return getLegalMoves(preview.state, predicted);
+}
+
+/**
+ * Это возврат фигуры на её прежнюю клетку сразу после хода заранее?
+ * predictedFrom — клетка фигуры на предсказанной доске, to — видимая клетка назначения.
+ * Такой «обратный» ход не ставится в цепочку, а отменяет последний ход заранее.
+ */
+export function isPremoveReversal(premoves, predictedFrom, to) {
+  const last = Array.isArray(premoves) ? premoves[premoves.length - 1] : null;
+  return Boolean(last && sameSquare(predictedFrom, last.to) && sameSquare(to, last.from));
 }
 
 /**

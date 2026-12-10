@@ -320,7 +320,7 @@ function insufficientMaterial(board) {
   return false;
 }
 
-/** 'playing' | 'checkmate' | 'stalemate' | 'draw-material' | 'draw-fifty' | 'draw-repetition' */
+/** 'playing' | 'checkmate' | 'stalemate' | 'draw-material' | 'draw-fifty' | 'draw-repetition' | 'draw-agreed' | 'resign-w' | 'resign-b' */
 export function computeStatus(state) {
   const side = state.turn;
 
@@ -332,6 +332,22 @@ export function computeStatus(state) {
   if ((state.positions[positionKey(state)] || 0) >= 3) return 'draw-repetition';
 
   return 'playing';
+}
+
+/** Завершает партию ничьей по договорённости. */
+export function agreeDraw(state) {
+  if (state.status !== 'playing') return false;
+  state.status = 'draw-agreed';
+  state.selected = null;
+  return true;
+}
+
+/** Завершает партию сдачей указанной стороны. */
+export function resignGame(state, color) {
+  if (state.status !== 'playing' || (color !== 'w' && color !== 'b')) return false;
+  state.status = color === 'w' ? 'resign-w' : 'resign-b';
+  state.selected = null;
+  return true;
 }
 
 /** Снимок состояния для отмены хода (без истории). */

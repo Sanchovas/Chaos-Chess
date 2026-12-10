@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chaos Chess</title>
-  <link rel="stylesheet" href="style.css?v=21" />
+  <link rel="stylesheet" href="style.css?v=22" />
 </head>
 <body>
   <div class="game-container">
@@ -47,7 +47,13 @@
             <span id="captured-bottom-adv" class="captured-adv"></span>
           </div>
           <div class="board-toolrail" role="toolbar" aria-label="Инструменты доски">
-            <button id="draw-toggle" class="tool-btn" type="button" aria-pressed="false" aria-label="Рисовать стрелки" title="Рисовать стрелки (клавиша D): включите режим и тяните по доске (на компьютере также Shift или правая кнопка).">
+            <button id="undo-premove" class="tool-btn" type="button" aria-label="Отменить последний ход заранее" title="Отменить последний ход заранее (Z)" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 14 4 9l5-5" />
+                <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+              </svg>
+            </button>
+            <button id="draw-toggle" class="tool-btn" type="button" aria-pressed="false" aria-label="Рисовать стрелки" title="Рисовать стрелки (D).">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
                 <path d="m15 5 4 4" />
@@ -61,7 +67,7 @@
                 <path d="m13 17 3 3 3-3" />
               </svg>
             </button>
-            <button id="appearance-btn" class="tool-btn" type="button" aria-label="Оформление" title="Оформление: набор фигур и тема доски">
+            <button id="appearance-btn" class="tool-btn" type="button" aria-label="Оформление" title="Оформление">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.12a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.56-2.5 5.56-5.55C22 6.01 17.46 2 12 2Z" />
                 <circle class="dot" cx="6.93" cy="10.75" r="1.1" />
@@ -89,6 +95,7 @@
 
         <section class="controls">
           <button id="undo" class="btn" type="button" disabled>↶ Отменить</button>
+          <button id="offer-draw" class="btn" type="button" aria-label="Предложить ничью" title="Предложить ничью" hidden disabled>½ Ничья</button>
           <button id="restart" class="btn btn-accent" type="button">Новая игра</button>
         </section>
       </aside>
@@ -180,6 +187,6 @@
   </div>
 
   <script src="js/peerjs.min.js"></script>
-  <script type="module" src="js/main.js?v=19"></script>
+  <script type="module" src="js/main.js?v=21"></script>
 </body>
 </html>
