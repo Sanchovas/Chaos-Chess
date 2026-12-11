@@ -20,6 +20,8 @@ import {
   resignGame,
 } from '../js/chessRules.js';
 import { makeRoomCode, parseRoomCode, parseSignalUrl, signalServerCandidates } from '../js/network.js';
+import { oppositeColor, isCurrentRematch } from '../js/rematch.js';
+import { winningColor, applyGameResult, formatWins } from '../js/score.js';
 import {
   buildPremovePreview,
   getPremoveMoves,
@@ -325,6 +327,52 @@ test('Сдача: победа достаётся сопернику, ходы �
   assert.equal(state.status, 'resign-w');
 });
 
+test('Реванш: игроки меняются сторонами, старое сообщение игнорируется', () => {
+  assert.equal(oppositeColor('w'), 'b');
+  assert.equal(oppositeColor('b'), 'w');
+
+  assert.equal(isCurrentRematch(0, 0), true);
+  assert.equal(isCurrentRematch(1, 1), true);
+  // Ответ на прошлую партию не должен менять стороны повторно.
+  assert.equal(isCurrentRematch(0, 1), false);
+  assert.equal(isCurrentRematch(1, 0), false);
+  assert.equal(isCurrentRematch('0', 0), false);
+  assert.equal(isCurrentRematch(undefined, 0), false);
+});
+
+test('Счёт партии (локальной и сетевой): победа +1, поражение +0, ничья +½', () => {
+  const wins = { p1: 0, p2: 0 };
+  const sides = { w: 'p1', b: 'p2' };
+
+  assert.equal(winningColor('checkmate', 'b'), 'w');
+  assert.equal(winningColor('checkmate', 'w'), 'b');
+  assert.equal(winningColor('resign-w', 'w'), 'b');
+  assert.equal(winningColor('resign-b', 'b'), 'w');
+  assert.equal(winningColor('stalemate', 'w'), null);
+
+  applyGameResult(wins, sides, 'checkmate', 'b');
+  assert.deepEqual(wins, { p1: 1, p2: 0 });
+
+  applyGameResult(wins, sides, 'resign-w', 'w');
+  assert.deepEqual(wins, { p1: 1, p2: 1 });
+
+  applyGameResult(wins, sides, 'draw-material', 'w');
+  assert.deepEqual(wins, { p1: 1.5, p2: 1.5 });
+
+  // После реванша стороны меняются, но очки остаются у игроков.
+  const swapped = { w: 'p2', b: 'p1' };
+  applyGameResult(wins, swapped, 'resign-b', 'b');
+  assert.deepEqual(wins, { p1: 1.5, p2: 2.5 });
+});
+
+test('formatWins: целые очки и половина', () => {
+  assert.equal(formatWins(0), '0');
+  assert.equal(formatWins(1), '1');
+  assert.equal(formatWins(0.5), '½');
+  assert.equal(formatWins(1.5), '1½');
+  assert.equal(formatWins(3), '3');
+});
+
 test('undoMove: полностью восстанавливает позицию', () => {
   resetState();
   makeMove(state, sq('e2'), sq('e4'));
@@ -468,7 +516,7 @@ test('buildPremovePreview: ход заранее меняет предсказа
   const preview = buildPremovePreview(s, [{ from: sq('e2'), to: sq('e4') }], 'w');
   assert.equal(preview.state.board[4][4], 'wP');
   assert.deepEqual(preview.map.get('6,4'), sq('e4'));
-  assert.deepEqual(premoveTargets(s, [{ from: sq('e2'), to: sq('e4') }], 'w', 'e2'), ['e5']);
+  assert.deepEqual(premoveTargets(s, [{ from: sq('e2'), to: sq('e4') }], 'w', 'e2'), ['d5', 'e5', 'f5']);
 });
 
 test('buildPremovePreview: цепочка ходов заранее строится по порядку', () => {
@@ -484,7 +532,7 @@ test('buildPremovePreview: цепочка ходов заранее строит
   const preview = buildPremovePreview(s, premoves, 'w');
   assert.equal(preview.state.board[3][4], 'wP'); // пешка уже на e5
   assert.deepEqual(preview.map.get('6,4'), sq('e5'));
-  assert.deepEqual(premoveTargets(s, premoves, 'w', 'e2'), ['e6']);
+  assert.deepEqual(premoveTargets(s, premoves, 'w', 'e2'), ['d6', 'e6', 'f6']);
   // Исходное состояние не изменилось.
   assert.equal(s.board[6][4], 'wP');
   assert.equal(s.turn, 'b');
@@ -630,4 +678,59 @@ test('isPremoveReversal: в цепочке одной фигуры возвра�
   ];
   assert.equal(isPremoveReversal(premoves, sq('g5'), sq('f3')), true);
   assert.equal(isPremoveReversal(premoves, sq('g5'), sq('g1')), false);
+});
+
+test('getPremoveMoves: пешка может пойти заранее по диагонали на пустую клетку', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e4: 'wP' },
+    turn: 'b',
+  });
+
+  assert.deepEqual(premoveTargets(s, [], 'w', 'e4'), ['d5', 'e5', 'f5']);
+});
+
+test('buildPremovePreview: диагональный ход пешки на пустую клетку строится в цепочку', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e2: 'wP' },
+    turn: 'b',
+  });
+  const premoves = [
+    { from: sq('e2'), to: sq('e4') },
+    { from: sq('e4'), to: sq('d5') },
+    { from: sq('d5'), to: sq('d6') },
+  ];
+
+  const preview = buildPremovePreview(s, premoves, 'w');
+  assert.equal(preview.state.board[2][3], 'wP'); // пешка уже на d6
+  assert.deepEqual(preview.map.get('6,4'), sq('d6'));
+  assert.deepEqual(premoveTargets(s, premoves, 'w', 'e2'), ['c7', 'd7', 'e7']);
+  assert.equal(s.board[6][4], 'wP'); // исходная позиция не изменилась
+});
+
+test('executePremoveChain: диагональный ход пешки заранее бьёт фигуру соперника', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e4: 'wP', d7: 'bP' },
+    turn: 'b',
+  });
+  const premoves = [{ from: sq('e4'), to: sq('d5') }];
+
+  // Соперник сам ставит пешку на d5 — ход заранее становится взятием.
+  assert.ok(makeMove(s, sq('d7'), sq('d5')));
+  const result = executePremoveChain(s, premoves, 'w');
+
+  assert.equal(result.played.length, 1);
+  assert.equal(result.played[0].notation, 'e4xd5');
+  assert.equal(s.board[3][3], 'wP');
+});
+
+test('executePremoveChain: диагональный ход пешки на пустую клетку не выполняется', () => {
+  const s = makeState({
+    pieces: { e1: 'wK', e8: 'bK', e4: 'wP' },
+    turn: 'w',
+  });
+  const result = executePremoveChain(s, [{ from: sq('e4'), to: sq('d5') }], 'w');
+
+  assert.equal(result.played.length, 0);
+  assert.equal(result.remaining.length, 0);
+  assert.equal(s.board[4][4], 'wP');
 });

@@ -15,7 +15,9 @@ import {
   getPremoveMoves,
   executePremoveChain,
   isPremoveReversal,
-} from './premove.js?v=3';
+} from './premove.js?v=4';
+import { oppositeColor, isCurrentRematch } from './rematch.js?v=1';
+import { applyGameResult, formatWins } from './score.js?v=1';
 
 const boardEl = document.getElementById('board');
 const boardArrowsEl = document.getElementById('board-arrows');
@@ -23,7 +25,8 @@ const undoPremoveBtn = document.getElementById('undo-premove');
 const drawToggleBtn = document.getElementById('draw-toggle');
 const boardOverlayEl = document.getElementById('board-overlay');
 const overlayTextEl = document.getElementById('overlay-text');
-const overlayRestartBtn = document.getElementById('overlay-restart');
+const overlayRematchBtn = document.getElementById('overlay-rematch');
+const overlayLeaveBtn = document.getElementById('overlay-leave');
 const statusEl = document.getElementById('status');
 const netBadgeEl = document.getElementById('net-badge');
 const friendBtn = document.getElementById('friend-btn');
@@ -42,9 +45,12 @@ const capturedTopEl = document.getElementById('captured-top');
 const capturedBottomEl = document.getElementById('captured-bottom');
 const capturedTopAdvEl = document.getElementById('captured-top-adv');
 const capturedBottomAdvEl = document.getElementById('captured-bottom-adv');
+const scoreTopEl = document.getElementById('score-top');
+const scoreBottomEl = document.getElementById('score-bottom');
 const undoBtn = document.getElementById('undo');
 const offerDrawBtn = document.getElementById('offer-draw');
 const restartBtn = document.getElementById('restart');
+const leaveGameBtn = document.getElementById('leave-game');
 const promotionModal = document.getElementById('promotion-modal');
 const promotionOptions = document.getElementById('promotion-options');
 const confirmModal = document.getElementById('confirm-modal');
@@ -274,6 +280,13 @@ let pendingPromotion = null; // { from, to, premove? }
 let premoves = []; // ходы заранее: [{ from, to, promotion }] на предсказанной доске
 let leaveSent = false;
 let reviewPly = null; // null — текущая позиция; иначе номер полухода для просмотра
+let gameSeq = 0; // номер партии в сетевой сессии: защита от двойного реванша
+
+// Счёт партий в сессии: победы привязаны к игрокам, а не к цвету,
+// поэтому при реванше со сменой сторон меняется только их сопоставление цветам.
+let sessionWins = { p1: 0, p2: 0 };
+let sessionSides = { w: 'p1', b: 'p2' };
+let sessionResultScored = false;
 
 function isGameOver() {
   return state.status !== 'playing';
@@ -400,6 +413,7 @@ function statusText() {
 // ---------- Отрисовка ----------
 
 function render() {
+  updateSessionScore();
   renderBoard();
   renderStatus();
   renderHeader();
@@ -837,7 +851,15 @@ function finishDrag(event, cancelled) {
   suppressBoardClick();
 
   const target = cancelled ? null : squareFromPoint(event.clientX, event.clientY);
-  if (target && !sameSquare(target, current.from) && tryMove(current.from, target)) {
+  // Возврат фигуры на её исходную клетку отменяет ход заранее. При ходе заранее
+  // видимая клетка (origin) отличается от исходной (from), поэтому сравниваем
+  // с исходной и не блокируем такой бросок проверкой «бросили на себя».
+  const isReturnDrop = sameSquare(target, current.from);
+  if (
+    target &&
+    (isReturnDrop || !sameSquare(target, current.origin)) &&
+    tryMove(current.from, target)
+  ) {
     return;
   }
 
@@ -1067,6 +1089,50 @@ function renderCaptured() {
   const bottomAdv = -topAdv;
   capturedTopAdvEl.textContent = topAdv > 0 ? `+${topAdv}` : '';
   capturedBottomAdvEl.textContent = bottomAdv > 0 ? `+${bottomAdv}` : '';
+
+  renderScorePanels(topIsWhite ? 'w' : 'b', topIsWhite ? 'b' : 'w');
+}
+
+/** Идёт партия в сессии: локальная или уже подключённая сетевая. */
+function hasScoreSession() {
+  return !(online && !onlineReady);
+}
+
+/** Начисляет очки за завершённую партию ровно один раз. */
+function updateSessionScore() {
+  if (!hasScoreSession()) return;
+
+  if (state.status === 'playing') {
+    sessionResultScored = false;
+    return;
+  }
+  if (sessionResultScored) return;
+
+  sessionResultScored = true;
+  applyGameResult(sessionWins, sessionSides, state.status, state.turn);
+}
+
+function renderScorePanels(topColor, bottomColor) {
+  const show = hasScoreSession();
+  setScorePanel(scoreTopEl, topColor, show);
+  setScorePanel(scoreBottomEl, bottomColor, show);
+}
+
+function setScorePanel(el, color, show) {
+  el.hidden = !show;
+  if (!show) return;
+  const player = sessionSides[color];
+  el.textContent = `Победы: ${formatWins(sessionWins[player])}`;
+}
+
+function resetSessionScore() {
+  sessionWins = { p1: 0, p2: 0 };
+  sessionSides = { w: 'p1', b: 'p2' };
+  sessionResultScored = false;
+}
+
+function swapSessionSides() {
+  sessionSides = { w: sessionSides.b, b: sessionSides.w };
 }
 
 /** Раскладывает фигуры стопками по типу, со сдвигом-наложением внутри стопки. */
@@ -1091,14 +1157,16 @@ function fillCapturedStacks(container, pieces) {
 function renderOverlay() {
   if (connectionLost) {
     overlayTextEl.textContent = 'Соперник отключился';
-    overlayRestartBtn.textContent = 'Новая игра';
+    overlayRematchBtn.hidden = true;
+    overlayLeaveBtn.hidden = false;
     boardOverlayEl.hidden = false;
     return;
   }
 
   if (isGameOver() && !isReviewing()) {
     overlayTextEl.textContent = statusText();
-    overlayRestartBtn.textContent = 'Новая игра';
+    overlayRematchBtn.hidden = false;
+    overlayLeaveBtn.hidden = false;
     boardOverlayEl.hidden = false;
     return;
   }
@@ -1130,7 +1198,14 @@ function renderControls() {
   offerDrawBtn.textContent =
     pendingDraw === 'sent' ? 'Ничья: ждём…' : '½ Ничья';
 
-  restartBtn.textContent = onlinePlaying && !isGameOver() ? 'Сдаться' : 'Новая игра';
+  if (connectionLost) {
+    restartBtn.textContent = 'Новая игра';
+  } else if (onlinePlaying && !isGameOver()) {
+    restartBtn.textContent = 'Сдаться';
+  } else {
+    restartBtn.textContent = isGameOver() ? 'Реванш' : 'Новая игра';
+  }
+  leaveGameBtn.hidden = !(isGameOver() || connectionLost);
 }
 
 // ---------- Взаимодействие с доской ----------
@@ -1225,7 +1300,7 @@ function tryPremove(displayFrom, to) {
     return true;
   }
 
-  const move = getLegalMoves(preview.state, predicted).find(
+  const move = getPremoveMoves(state, premoves, onlineColor, displayFrom).find(
     (candidate) => candidate.r === to.r && candidate.c === to.c,
   );
   if (!move) return false;
@@ -1649,6 +1724,53 @@ function onResign(color) {
   finishResignation(color);
 }
 
+// ---------- Реванш ----------
+
+/** Нажатие «Реванш»: начинает новую партию и меняет игроков сторонами. */
+function requestRematch() {
+  if (!isGameOver()) return;
+
+  if (onlineReady && online) {
+    if (!online.send({ type: 'rematch', game: gameSeq })) return;
+  }
+
+  startRematch();
+}
+
+function startRematch() {
+  gameSeq += 1;
+
+  if (onlineReady && onlineColor) {
+    onlineColor = oppositeColor(onlineColor);
+    orientation = onlineColor;
+  } else {
+    orientation = oppositeColor(orientation);
+  }
+
+  // Стороны меняются в любой партии: счёт должен остаться за игроками.
+  swapSessionSides();
+
+  pendingUndo = null;
+  pendingDraw = null;
+  undoLocked = false;
+  drawLocked = false;
+  pendingPromotion = null;
+  promotionModal.hidden = true;
+  closeConfirm();
+  reviewPly = null;
+  premoves = [];
+  resetState();
+  clearBoardMarks();
+  render();
+}
+
+function onRematch(game) {
+  if (!onlineReady || connectionLost) return;
+  if (!isGameOver()) return;
+  if (!isCurrentRematch(game, gameSeq)) return;
+  startRematch();
+}
+
 // ---------- Сеть ----------
 
 /** Подсказка, если первый сигнальный сервер свой и может просыпаться после простоя. */
@@ -1677,6 +1799,8 @@ function handleConnected() {
   pendingPromotion = null;
   promotionModal.hidden = true;
   leaveSent = false;
+  gameSeq = 0;
+  resetSessionScore();
   closeConfirm();
   lobbyModal.hidden = true;
 
@@ -1705,6 +1829,7 @@ function handleConnectionLost() {
   drawLocked = false;
   pendingPromotion = null;
   promotionModal.hidden = true;
+  gameSeq = 0;
   closeConfirm();
   reviewPly = null;
   premoves = [];
@@ -1747,6 +1872,9 @@ function handleNetMessage(message) {
       break;
     case 'resign':
       onResign(message.color);
+      break;
+    case 'rematch':
+      onRematch(message.game);
       break;
     case 'bye':
       onPeerBye();
@@ -1841,6 +1969,7 @@ function onPeerBye() {
   drawLocked = false;
   pendingPromotion = null;
   promotionModal.hidden = true;
+  gameSeq = 0;
   closeConfirm();
   reviewPly = null;
   premoves = [];
@@ -1881,6 +2010,8 @@ function fullReset() {
   connectionLost = false;
   orientation = 'w';
   promotionModal.hidden = true;
+  gameSeq = 0;
+  resetSessionScore();
   closeConfirm();
   lobbyModal.hidden = true;
   reviewPly = null;
@@ -1891,19 +2022,23 @@ function fullReset() {
 }
 
 function handleRestartButton() {
-  if (onlineReady && !connectionLost && !isGameOver()) {
-    requestSurrender();
+  if (connectionLost) {
+    fullReset();
     return;
   }
-  if (onlineReady) {
-    leaveOnline();
+  if (isGameOver()) {
+    requestRematch();
+    return;
+  }
+  if (onlineReady && !connectionLost) {
+    requestSurrender();
     return;
   }
   fullReset();
 }
 
-function handleOverlayButton() {
-  if (onlineReady && !connectionLost) {
+function handleLeaveButton() {
+  if (onlineReady || online) {
     leaveOnline();
     return;
   }
@@ -2114,7 +2249,9 @@ undoBtn.addEventListener('click', requestUndo);
 undoPremoveBtn.addEventListener('click', undoLastPremove);
 offerDrawBtn.addEventListener('click', requestDraw);
 restartBtn.addEventListener('click', handleRestartButton);
-overlayRestartBtn.addEventListener('click', handleOverlayButton);
+leaveGameBtn.addEventListener('click', handleLeaveButton);
+overlayRematchBtn.addEventListener('click', requestRematch);
+overlayLeaveBtn.addEventListener('click', handleLeaveButton);
 
 historyPrevBtn.addEventListener('click', reviewPrev);
 historyNextBtn.addEventListener('click', reviewNext);

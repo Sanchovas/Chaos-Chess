@@ -636,8 +636,15 @@ img.captured-piece {
   filter: drop-shadow(0 0 0.8px rgba(0, 0, 0, 0.9));
 }
 
-.captured-adv {
+.captured-meta {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.captured-adv {
   flex: 0 0 auto;
   align-self: center;
   font-size: 13px;
@@ -646,6 +653,24 @@ img.captured-piece {
 }
 
 .captured-adv:empty {
+  display: none;
+}
+
+/* Счёт побед в локальной партии: бейдж рядом со съеденными фигурами стороны. */
+.score-panel {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 196, 69, 0.35);
+  background: rgba(246, 196, 69, 0.12);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.score-panel[hidden] {
   display: none;
 }
 
@@ -716,6 +741,13 @@ img.captured-piece {
 
 .board-overlay strong {
   font-size: 22px;
+}
+
+.overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
 }
 
 .board-overlay .btn {

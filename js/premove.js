@@ -27,6 +27,54 @@ function findDisplayKey(map, square) {
 }
 
 /**
+ * Цели для взятия пешкой по диагонали. Для ходов заранее разрешаем их и на
+ * пустые клетки: соперник может поставить туда фигуру своим ответным ходом,
+ * и тогда ход заранее станет обычным взятием.
+ */
+function optimisticPawnMoves(state, from) {
+  const piece = state.board[from.r]?.[from.c];
+  if (!piece || piece[1] !== 'P') return [];
+
+  const dir = piece[0] === 'w' ? -1 : 1;
+  const row = from.r + dir;
+  if (row < 0 || row > 7) return [];
+
+  const promotionRow = piece[0] === 'w' ? 0 : 7;
+  const moves = [];
+  for (const dc of [-1, 1]) {
+    const col = from.c + dc;
+    if (col < 0 || col > 7) continue;
+    if (!state.board[row][col]) {
+      moves.push({ r: row, c: col, promotion: row === promotionRow });
+    }
+  }
+  return moves;
+}
+
+/**
+ * Применяет ход заранее к предсказанной позиции. Если обычный ход невозможен,
+ * пешке разрешается «оптимистично» пойти по диагонали на пустую клетку.
+ */
+function applyPreviewMove(sim, from, to, promotionType) {
+  const result = makeMove(sim, from, to, promotionType || 'Q');
+  if (result) return result;
+
+  const piece = sim.board[from.r][from.c];
+  if (!piece || piece[1] !== 'P') return null;
+
+  const dir = piece[0] === 'w' ? -1 : 1;
+  if (to.r !== from.r + dir || Math.abs(to.c - from.c) !== 1) return null;
+  if (sim.board[to.r][to.c]) return null;
+
+  sim.board[from.r][from.c] = null;
+  sim.board[to.r][to.c] = piece;
+  sim.turn = piece[0] === 'w' ? 'b' : 'w';
+  sim.lastMove = { from: { ...from }, to: { ...to } };
+  sim.enPassant = null;
+  return { optimistic: true };
+}
+
+/**
  * Позиция после всех поставленных заранее ходов.
  * Возвращает { state, map }, где map: ключ видимой клетки -> клетка на предсказанной доске.
  * Ходы применяются подряд, как если бы соперник не отвечал, — так игрок может
@@ -53,7 +101,7 @@ export function buildPremovePreview(state, premoves, color) {
     const displayKey = findDisplayKey(map, premove.from);
     if (!displayKey) break;
 
-    const result = makeMove(sim, premove.from, premove.to, premove.promotion || 'Q');
+    const result = applyPreviewMove(sim, premove.from, premove.to, premove.promotion);
     if (!result) break;
 
     // Захваченная фигура больше не связана с видимой клеткой.
@@ -77,7 +125,11 @@ export function getPremoveMoves(state, premoves, color, displayFrom) {
   const predicted = preview.map.get(`${displayFrom.r},${displayFrom.c}`);
   if (!predicted) return [];
 
-  return getLegalMoves(preview.state, predicted);
+  const moves = getLegalMoves(preview.state, predicted);
+  for (const move of optimisticPawnMoves(preview.state, predicted)) {
+    if (!moves.some((m) => m.r === move.r && m.c === move.c)) moves.push(move);
+  }
+  return moves;
 }
 
 /**

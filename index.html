@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chaos Chess</title>
-  <link rel="stylesheet" href="style.css?v=22" />
+  <link rel="stylesheet" href="style.css?v=24" />
 </head>
 <body>
   <div class="game-container">
@@ -22,7 +22,10 @@
         <div class="board-main">
           <div id="captured-top-bar" class="captured-bar captured-bar-top">
             <div id="captured-top" class="captured-pieces"></div>
-            <span id="captured-top-adv" class="captured-adv"></span>
+            <div class="captured-meta">
+              <span id="captured-top-adv" class="captured-adv"></span>
+              <span id="score-top" class="score-panel" title="Победы в этой сессии" hidden></span>
+            </div>
           </div>
           <div class="board-column">
             <div class="rank-labels" aria-hidden="true">
@@ -34,7 +37,10 @@
               <svg id="board-arrows" class="board-arrows" viewBox="0 0 8 8" aria-hidden="true"></svg>
               <div id="board-overlay" class="board-overlay" hidden>
                 <strong id="overlay-text"></strong>
-                <button id="overlay-restart" class="btn btn-accent" type="button">Новая игра</button>
+                <div class="overlay-actions">
+                  <button id="overlay-rematch" class="btn btn-accent" type="button" hidden>Реванш</button>
+                  <button id="overlay-leave" class="btn" type="button" hidden>Выйти</button>
+                </div>
               </div>
             </div>
             <div class="file-labels" aria-hidden="true">
@@ -44,7 +50,10 @@
           </div>
           <div id="captured-bottom-bar" class="captured-bar captured-bar-bottom">
             <div id="captured-bottom" class="captured-pieces"></div>
-            <span id="captured-bottom-adv" class="captured-adv"></span>
+            <div class="captured-meta">
+              <span id="captured-bottom-adv" class="captured-adv"></span>
+              <span id="score-bottom" class="score-panel" title="Победы в этой сессии" hidden></span>
+            </div>
           </div>
           <div class="board-toolrail" role="toolbar" aria-label="Инструменты доски">
             <button id="undo-premove" class="tool-btn" type="button" aria-label="Отменить последний ход заранее" title="Отменить последний ход заранее (Z)" disabled>
@@ -97,6 +106,7 @@
           <button id="undo" class="btn" type="button" disabled>↶ Отменить</button>
           <button id="offer-draw" class="btn" type="button" aria-label="Предложить ничью" title="Предложить ничью" hidden disabled>½ Ничья</button>
           <button id="restart" class="btn btn-accent" type="button">Новая игра</button>
+          <button id="leave-game" class="btn" type="button" hidden>Выйти</button>
         </section>
       </aside>
     </main>
@@ -187,6 +197,6 @@
   </div>
 
   <script src="js/peerjs.min.js"></script>
-  <script type="module" src="js/main.js?v=21"></script>
+  <script type="module" src="js/main.js?v=26"></script>
 </body>
 </html>
