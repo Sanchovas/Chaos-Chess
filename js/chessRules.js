@@ -320,7 +320,43 @@ function insufficientMaterial(board) {
   return false;
 }
 
-/** 'playing' | 'checkmate' | 'stalemate' | 'draw-material' | 'draw-fifty' | 'draw-repetition' | 'draw-agreed' | 'resign-w' | 'resign-b' */
+/**
+ * Хватает ли стороне color материала, чтобы в принципе поставить мат:
+ * пешка/ладья/ферзь, слон+конь, два коня или два слона разного цвета.
+ * Один слон или конь — недостаточно (мат не форсируется).
+ */
+export function hasMatingMaterial(board, color) {
+  if (color !== 'w' && color !== 'b') return false;
+
+  let lightBishops = 0;
+  let darkBishops = 0;
+  let knights = 0;
+
+  for (let r = 0; r < 8; r += 1) {
+    for (let c = 0; c < 8; c += 1) {
+      const piece = board[r][c];
+      if (!piece || piece[0] !== color) continue;
+
+      if (piece[1] === 'P' || piece[1] === 'R' || piece[1] === 'Q') return true;
+      if (piece[1] === 'N') {
+        knights += 1;
+      } else if (piece[1] === 'B') {
+        if ((r + c) % 2 === 0) lightBishops += 1;
+        else darkBishops += 1;
+      }
+    }
+  }
+
+  if (lightBishops > 0 && darkBishops > 0) return true;
+  if (lightBishops + darkBishops > 0 && knights > 0) return true;
+  return knights >= 2;
+}
+
+/**
+ * 'playing' | 'checkmate' | 'stalemate' | 'draw-material' | 'draw-fifty' |
+ * 'draw-repetition' | 'draw-agreed' | 'resign-w' | 'resign-b' |
+ * 'timeout-w' | 'timeout-b' | 'timeout-draw-w' | 'timeout-draw-b'
+ */
 export function computeStatus(state) {
   const side = state.turn;
 
@@ -346,6 +382,24 @@ export function agreeDraw(state) {
 export function resignGame(state, color) {
   if (state.status !== 'playing' || (color !== 'w' && color !== 'b')) return false;
   state.status = color === 'w' ? 'resign-w' : 'resign-b';
+  state.selected = null;
+  return true;
+}
+
+/**
+ * Просрочка времени. Обычно проигрыш, но если у соперника недостаточно
+ * материала для мата — ничья (правило ФИДЕ 6.9).
+ */
+export function timeoutGame(state, color) {
+  if (state.status !== 'playing' || (color !== 'w' && color !== 'b')) return false;
+
+  const winner = color === 'w' ? 'b' : 'w';
+  if (hasMatingMaterial(state.board, winner)) {
+    state.status = color === 'w' ? 'timeout-w' : 'timeout-b';
+  } else {
+    state.status = color === 'w' ? 'timeout-draw-w' : 'timeout-draw-b';
+  }
+
   state.selected = null;
   return true;
 }

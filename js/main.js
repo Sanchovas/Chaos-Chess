@@ -1,4 +1,4 @@
-import { state, resetState } from './state.js?v=5';
+import { state, resetState } from './state.js?v=6';
 import {
   getLegalMoves,
   makeMove,
@@ -8,16 +8,34 @@ import {
   squareName,
   agreeDraw,
   resignGame,
-} from './chessRules.js?v=5';
+  timeoutGame,
+} from './chessRules.js?v=6';
 import { OnlineGame, parseRoomCode, signalServerCandidates } from './network.js?v=7';
 import {
   buildPremovePreview,
   getPremoveMoves,
   executePremoveChain,
   isPremoveReversal,
-} from './premove.js?v=4';
+} from './premove.js?v=5';
 import { oppositeColor, isCurrentRematch } from './rematch.js?v=1';
-import { applyGameResult, formatWins } from './score.js?v=1';
+import { applyGameResult, formatWins } from './score.js?v=2';
+import {
+  TIME_CONTROL_GROUPS,
+  DEFAULT_TIME_CONTROL,
+  MIN_BASE_SECONDS,
+  MAX_BASE_SECONDS,
+  MAX_INCREMENT_SECONDS,
+  normalizeTimeControl,
+  sameTimeControl,
+  timeControlLabel,
+  createClock,
+  startClock,
+  pauseClock,
+  clockRemaining,
+  playClockMove,
+  flaggedColor,
+  formatClock,
+} from './timeControl.js?v=1';
 
 const boardEl = document.getElementById('board');
 const boardArrowsEl = document.getElementById('board-arrows');
@@ -47,6 +65,8 @@ const capturedTopAdvEl = document.getElementById('captured-top-adv');
 const capturedBottomAdvEl = document.getElementById('captured-bottom-adv');
 const scoreTopEl = document.getElementById('score-top');
 const scoreBottomEl = document.getElementById('score-bottom');
+const clockTopEl = document.getElementById('clock-top');
+const clockBottomEl = document.getElementById('clock-bottom');
 const undoBtn = document.getElementById('undo');
 const offerDrawBtn = document.getElementById('offer-draw');
 const restartBtn = document.getElementById('restart');
@@ -69,6 +89,10 @@ const createGameBtn = document.getElementById('create-game');
 const inviteBox = document.getElementById('invite-box');
 const inviteLinkEl = document.getElementById('invite-link');
 const inviteCodeEl = document.getElementById('invite-code');
+const inviteTimeEl = document.getElementById('invite-time');
+const timeControlPickerEl = document.getElementById('time-control-picker');
+const customMinutesEl = document.getElementById('custom-minutes');
+const customIncrementEl = document.getElementById('custom-increment');
 const createStatusEl = document.getElementById('create-status');
 const joinCodeEl = document.getElementById('join-code');
 const joinGameBtn = document.getElementById('join-game');
@@ -282,11 +306,204 @@ let leaveSent = false;
 let reviewPly = null; // null — текущая позиция; иначе номер полухода для просмотра
 let gameSeq = 0; // номер партии в сетевой сессии: защита от двойного реванша
 
+// Контроль времени: выбор в лобби, часы текущей онлайн-партии.
+let onlineHost = false; // создатель комнаты присылает контроль времени
+let lobbyTimeControl = normalizeTimeControl(DEFAULT_TIME_CONTROL);
+let customTimeActive = false; // выбрано своё время, а не готовая категория
+let hostTimeControl = null; // выбор создателя на момент создания комнаты
+let timeControl = null; // контроль текущей партии (null — без таймера)
+let clock = null; // часы текущей партии
+let clockTimer = null;
+
 // Счёт партий в сессии: победы привязаны к игрокам, а не к цвету,
 // поэтому при реванше со сменой сторон меняется только их сопоставление цветам.
 let sessionWins = { p1: 0, p2: 0 };
 let sessionSides = { w: 'p1', b: 'p2' };
 let sessionResultScored = false;
+
+// ---------- Контроль времени ----------
+
+function renderTimeControlPicker() {
+  timeControlPickerEl.innerHTML = '';
+
+  for (const group of TIME_CONTROL_GROUPS) {
+    const wrap = document.createElement('div');
+    wrap.className = 'time-group';
+
+    const name = document.createElement('span');
+    name.className = 'time-group-name';
+    name.textContent = group.name;
+
+    const options = document.createElement('div');
+    options.className = 'time-group-options';
+
+    for (const option of group.options) {
+      const control = normalizeTimeControl(option);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'time-option';
+      button.textContent = timeControlLabel(control);
+
+      const selected = !customTimeActive && sameTimeControl(lobbyTimeControl, control);
+      if (selected) button.classList.add('selected');
+      button.setAttribute('aria-pressed', String(selected));
+
+      button.addEventListener('click', () => {
+        lobbyTimeControl = control;
+        customTimeActive = false;
+        renderTimeControlPicker();
+      });
+      options.appendChild(button);
+    }
+
+    wrap.append(name, options);
+    timeControlPickerEl.appendChild(wrap);
+  }
+}
+
+function readCustomTimeControl() {
+  const minutes = Number.parseFloat(String(customMinutesEl.value).replace(',', '.'));
+  const rawIncrement = String(customIncrementEl.value).trim();
+  const increment = rawIncrement === '' ? 0 : Number.parseInt(rawIncrement, 10);
+  if (!Number.isFinite(minutes) || !Number.isFinite(increment)) return null;
+
+  const base = Math.round(minutes * 60);
+  if (base < MIN_BASE_SECONDS || base > MAX_BASE_SECONDS) return null;
+  if (increment < 0 || increment > MAX_INCREMENT_SECONDS) return null;
+
+  return { base, increment };
+}
+
+function handleCustomTimeInput() {
+  customTimeActive = true;
+  const custom = readCustomTimeControl();
+  if (custom) lobbyTimeControl = custom;
+  renderTimeControlPicker();
+}
+
+function stopClockLoop() {
+  if (clockTimer !== null) {
+    clearInterval(clockTimer);
+    clockTimer = null;
+  }
+}
+
+/** Создаёт часы партии и, если нужно, сразу запускает часы белых. */
+function setupClock(control) {
+  stopClockLoop();
+  timeControl = normalizeTimeControl(control);
+  clock = createClock(timeControl);
+
+  if (clock) {
+    startClock(clock, 'w', Date.now());
+    clockTimer = setInterval(tickClocks, 100);
+  }
+  renderClocks();
+}
+
+function clearClock() {
+  stopClockLoop();
+  clock = null;
+  timeControl = null;
+  renderClocks();
+}
+
+function tickClocks() {
+  if (!clock) return;
+
+  const now = Date.now();
+  const flagged = flaggedColor(clock, now);
+  if (flagged && state.status === 'playing' && !connectionLost) {
+    handleLocalTimeout(flagged);
+    return;
+  }
+  renderClocks(now);
+}
+
+function renderClocks(now = Date.now()) {
+  const visible = Boolean(clock) && onlineReady;
+  clockTopEl.hidden = !visible;
+  clockBottomEl.hidden = !visible;
+  if (!visible) return;
+
+  const topColor = orientation === 'w' ? 'b' : 'w';
+  const bottomColor = orientation === 'w' ? 'w' : 'b';
+  updateClockElement(clockTopEl, topColor, now);
+  updateClockElement(clockBottomEl, bottomColor, now);
+}
+
+function updateClockElement(el, color, now) {
+  const remaining = clockRemaining(clock, color, now);
+  el.textContent = formatClock(remaining);
+  el.title = timeControlLabel(timeControl);
+  el.classList.toggle('active', state.status === 'playing' && clock.running === color);
+  el.classList.toggle('low', state.status === 'playing' && remaining <= 20000);
+}
+
+function applyClockAfterMove(moverColor) {
+  if (!clock) return;
+
+  if (state.status !== 'playing') {
+    pauseClock(clock, Date.now());
+    stopClockLoop();
+  } else {
+    playClockMove(clock, moverColor, Date.now());
+  }
+  renderClocks();
+}
+
+/** Вернуть идущие часы в соответствие с текущей стороной (после отмены хода). */
+function syncClockToTurn() {
+  if (!clock || state.status !== 'playing') return;
+  startClock(clock, state.turn, Date.now());
+  if (clockTimer === null) clockTimer = setInterval(tickClocks, 100);
+  renderClocks();
+}
+
+function finishTimeout(color) {
+  if (!timeoutGame(state, color)) return;
+
+  if (clock) {
+    clock.remaining[color] = 0;
+    pauseClock(clock, Date.now());
+  }
+  stopClockLoop();
+  pendingUndo = null;
+  pendingDraw = null;
+  pendingPromotion = null;
+  promotionModal.hidden = true;
+  closeConfirm();
+  premoves = [];
+  reviewPly = null;
+  clearBoardMarks();
+  render();
+
+  if (state.status.startsWith('timeout-draw')) {
+    toast('Время вышло — ничья: недостаточно материала для мата');
+  } else {
+    toast(color === onlineColor ? 'Время вышло — вы проиграли' : 'Время соперника вышло');
+  }
+}
+
+function handleLocalTimeout(color) {
+  finishTimeout(color);
+  if (onlineReady && online) online.send({ type: 'timeout', color });
+}
+
+function onTimeout(color) {
+  if (!onlineReady || connectionLost || state.status !== 'playing') return;
+  if (color !== 'w' && color !== 'b') return;
+  finishTimeout(color);
+}
+
+function applyRemoteTimeControl(control) {
+  if (!onlineReady || onlineHost || connectionLost) return;
+
+  timeControl = normalizeTimeControl(control);
+  setupClock(timeControl);
+  renderClocks();
+  toast(`Контроль времени: ${timeControlLabel(timeControl)}`);
+}
 
 function isGameOver() {
   return state.status !== 'playing';
@@ -378,6 +595,22 @@ function resultText() {
       return 'Ничья: троекратное повторение';
     case 'draw-agreed':
       return 'Ничья по договорённости';
+    case 'timeout-w':
+    case 'timeout-b': {
+      const loser = state.status === 'timeout-w' ? 'w' : 'b';
+      if (onlineReady) {
+        return loser === onlineColor ? 'Время вышло — вы проиграли' : 'Время соперника вышло — вы победили';
+      }
+      return `Время вышло у ${sideName(loser)}`;
+    }
+    case 'timeout-draw-w':
+    case 'timeout-draw-b': {
+      if (!onlineReady) return 'Время вышло — ничья: недостаточно материала для мата';
+      const flagged = state.status === 'timeout-draw-w' ? 'w' : 'b';
+      return flagged === onlineColor
+        ? 'Время вышло — ничья: у соперника недостаточно материала'
+        : 'Время соперника вышло — ничья: у вас недостаточно материала';
+    }
     case 'resign-w':
     case 'resign-b': {
       const loser = state.status === 'resign-w' ? 'w' : 'b';
@@ -419,6 +652,7 @@ function render() {
   renderHeader();
   renderMoveList();
   renderCaptured();
+  renderClocks();
   renderHistoryNav();
   renderOverlay();
   renderControls();
@@ -1349,6 +1583,7 @@ function undoLastPremove() {
 
 function commitMove(from, to, promotionType = 'Q') {
   const plyBefore = state.moveLog.length;
+  const moverColor = state.board[from.r]?.[from.c]?.[0];
   const result = makeMove(state, from, to, promotionType);
   if (!result) return;
 
@@ -1356,6 +1591,7 @@ function commitMove(from, to, promotionType = 'Q') {
   clearBoardMarks();
   reviewPly = null;
   noteMovePlayed();
+  applyClockAfterMove(moverColor);
 
   if (onlineReady && online) {
     online.send({
@@ -1520,6 +1756,7 @@ function acceptUndoRequest() {
   reviewPly = null;
   premoves = [];
   undoMove(state);
+  syncClockToTurn();
   clearBoardMarks();
   render();
   toast('Ход отменён');
@@ -1573,6 +1810,7 @@ function onUndoAccept() {
   reviewPly = null;
   premoves = [];
   undoMove(state);
+  syncClockToTurn();
   clearBoardMarks();
   render();
   toast('Соперник разрешил отмену хода');
@@ -1613,6 +1851,8 @@ function finishAgreedDraw() {
   closeConfirm();
   premoves = [];
   reviewPly = null;
+  if (clock) pauseClock(clock, Date.now());
+  stopClockLoop();
   clearBoardMarks();
   render();
   toast('Ничья по договорённости');
@@ -1713,6 +1953,8 @@ function finishResignation(color) {
   closeConfirm();
   premoves = [];
   reviewPly = null;
+  if (clock) pauseClock(clock, Date.now());
+  stopClockLoop();
   clearBoardMarks();
   render();
   toast(color === onlineColor ? 'Вы сдались' : 'Соперник сдался');
@@ -1760,6 +2002,7 @@ function startRematch() {
   reviewPly = null;
   premoves = [];
   resetState();
+  setupClock(onlineReady ? timeControl : null);
   clearBoardMarks();
   render();
 }
@@ -1808,11 +2051,23 @@ function handleConnected() {
   reviewPly = null;
   premoves = [];
   resetState();
+
+  if (onlineHost) {
+    timeControl = normalizeTimeControl(hostTimeControl);
+    setupClock(timeControl);
+    if (timeControl) online.send({ type: 'time-control', control: timeControl });
+  } else {
+    // Приглашённый получит контроль времени от создателя комнаты.
+    timeControl = null;
+    setupClock(null);
+  }
+
   clearBoardMarks();
   render();
 
+  const controlNote = timeControl ? ` Контроль: ${timeControlLabel(timeControl)}.` : '';
   toast(
-    `Соединение установлено. Вы играете за ${onlineColor === 'w' ? 'белых' : 'чёрных'}.`,
+    `Соединение установлено. Вы играете за ${onlineColor === 'w' ? 'белых' : 'чёрных'}.${controlNote}`,
   );
 }
 
@@ -1833,6 +2088,7 @@ function handleConnectionLost() {
   closeConfirm();
   reviewPly = null;
   premoves = [];
+  clearClock();
 
   if (wasReady) {
     connectionLost = true;
@@ -1873,6 +2129,12 @@ function handleNetMessage(message) {
     case 'resign':
       onResign(message.color);
       break;
+    case 'time-control':
+      applyRemoteTimeControl(message.control);
+      break;
+    case 'timeout':
+      onTimeout(message.color);
+      break;
     case 'rematch':
       onRematch(message.game);
       break;
@@ -1906,6 +2168,7 @@ function applyRemoteMove(message) {
   reviewPly = null;
   clearBoardMarks();
   noteMovePlayed();
+  applyClockAfterMove(message.color);
   // Соперник ответил ходом, а не согласием: запрос считается отклонённым.
   if (pendingUndo === 'sent') pendingUndo = null;
   if (pendingDraw === 'sent') pendingDraw = null;
@@ -1938,6 +2201,7 @@ function runPremoveChain() {
   }
 
   noteMovePlayed();
+  applyClockAfterMove(onlineColor);
   if (state.status !== 'playing') pendingDraw = null;
 
   for (const move of played) {
@@ -1973,6 +2237,7 @@ function onPeerBye() {
   closeConfirm();
   reviewPly = null;
   premoves = [];
+  clearClock();
 
   if (wasReady) {
     connectionLost = true;
@@ -2002,6 +2267,7 @@ function fullReset() {
   }
   onlineReady = false;
   onlineColor = null;
+  onlineHost = false;
   pendingUndo = null;
   pendingDraw = null;
   undoLocked = false;
@@ -2016,6 +2282,7 @@ function fullReset() {
   lobbyModal.hidden = true;
   reviewPly = null;
   premoves = [];
+  clearClock();
   resetState();
   clearBoardMarks();
   render();
@@ -2082,6 +2349,8 @@ function resetLobby() {
   inviteBox.hidden = true;
   inviteLinkEl.value = '';
   inviteCodeEl.value = '';
+  inviteTimeEl.hidden = true;
+  inviteTimeEl.textContent = '';
   createStatusEl.textContent = '';
   createStatusEl.classList.remove('error');
   joinCodeEl.value = '';
@@ -2102,6 +2371,7 @@ function showLobbyStep(step) {
 
 function openLobby(step = 'choose') {
   resetLobby();
+  renderTimeControlPicker();
   showLobbyStep(step);
   lobbyModal.hidden = false;
   warmUpSignalServers();
@@ -2128,6 +2398,7 @@ function cancelLobby() {
     online = null;
     onlineColor = null;
   }
+  onlineHost = false;
   lobbyModal.hidden = true;
   render();
 }
@@ -2139,9 +2410,18 @@ function buildInviteLink(code) {
 async function createGame() {
   if (online) return;
 
+  const control = customTimeActive ? readCustomTimeControl() : lobbyTimeControl;
+  if (customTimeActive && !control) {
+    createStatusEl.textContent = `Укажите время от ${MIN_BASE_SECONDS / 60} до ${MAX_BASE_SECONDS / 60} минут и инкремент до ${MAX_INCREMENT_SECONDS} секунд.`;
+    createStatusEl.classList.add('error');
+    return;
+  }
+
   const choice = document.querySelector('input[name="host-color"]:checked')?.value || 'w';
   const color = choice === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : choice;
 
+  hostTimeControl = control;
+  onlineHost = true;
   createGameBtn.disabled = true;
   createStatusEl.classList.remove('error');
   createStatusEl.textContent = `Создаём игру…${signalHint()}`;
@@ -2159,12 +2439,15 @@ async function createGame() {
 
     inviteCodeEl.value = code;
     inviteLinkEl.value = buildInviteLink(code);
+    inviteTimeEl.textContent = `Контроль времени: ${timeControlLabel(hostTimeControl)}`;
+    inviteTimeEl.hidden = false;
     inviteBox.hidden = false;
     createGameBtn.hidden = true;
   } catch (error) {
     if (online === session) {
       online = null;
       onlineColor = null;
+      onlineHost = false;
     }
     session?.close();
     createStatusEl.textContent = `Не удалось создать игру: ${error.message}`;
@@ -2190,6 +2473,7 @@ async function joinGame() {
   joinErrorEl.textContent = '';
   joinStatusEl.textContent = `Подключаемся к игре…${signalHint()}`;
   leaveSent = false;
+  onlineHost = false;
 
   let session = null;
   try {
@@ -2283,6 +2567,9 @@ lobbyJoinBtn.addEventListener('click', () => showLobbyStep('join'));
 createGameBtn.addEventListener('click', createGame);
 joinGameBtn.addEventListener('click', joinGame);
 
+customMinutesEl.addEventListener('input', handleCustomTimeInput);
+customIncrementEl.addEventListener('input', handleCustomTimeInput);
+
 document.querySelectorAll('[data-back]').forEach((button) => {
   button.addEventListener('click', () => {
     if (online && !onlineReady) {
@@ -2290,6 +2577,7 @@ document.querySelectorAll('[data-back]').forEach((button) => {
       online = null;
       onlineColor = null;
     }
+    onlineHost = false;
     resetLobby();
     showLobbyStep('choose');
     render();
@@ -2426,6 +2714,7 @@ document.addEventListener('keydown', (event) => {
 loadAppearance();
 applyAppearance();
 renderAppearanceOptions();
+renderTimeControlPicker();
 
 function joinCodeFromLink() {
   if (!location.hash.startsWith('#join=')) return '';

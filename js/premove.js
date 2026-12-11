@@ -1,7 +1,7 @@
 // Ходы заранее (premove): предпросмотр цепочки и её поочерёдное исполнение.
 // Чистые функции без DOM — покрываются консольными тестами.
 
-import { getLegalMoves, makeMove } from './chessRules.js?v=5';
+import { getLegalMoves, makeMove } from './chessRules.js?v=6';
 
 export function sameSquare(a, b) {
   return Boolean(a && b && a.r === b.r && a.c === b.c);

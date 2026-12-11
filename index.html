@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chaos Chess</title>
-  <link rel="stylesheet" href="style.css?v=24" />
+  <link rel="stylesheet" href="style.css?v=25" />
 </head>
 <body>
   <div class="game-container">
@@ -23,6 +23,7 @@
           <div id="captured-top-bar" class="captured-bar captured-bar-top">
             <div id="captured-top" class="captured-pieces"></div>
             <div class="captured-meta">
+              <span id="clock-top" class="chess-clock" hidden></span>
               <span id="captured-top-adv" class="captured-adv"></span>
               <span id="score-top" class="score-panel" title="Победы в этой сессии" hidden></span>
             </div>
@@ -51,6 +52,7 @@
           <div id="captured-bottom-bar" class="captured-bar captured-bar-bottom">
             <div id="captured-bottom" class="captured-pieces"></div>
             <div class="captured-meta">
+              <span id="clock-bottom" class="chess-clock" hidden></span>
               <span id="captured-bottom-adv" class="captured-adv"></span>
               <span id="score-bottom" class="score-panel" title="Победы в этой сессии" hidden></span>
             </div>
@@ -131,6 +133,17 @@
       </div>
 
       <div id="lobby-step-create" class="lobby-step" hidden>
+        <p class="field-label">Контроль времени</p>
+        <div id="time-control-picker" class="time-control-picker" role="radiogroup" aria-label="Контроль времени"></div>
+        <div class="custom-time">
+          <label class="custom-time-field">Минуты
+            <input id="custom-minutes" type="number" min="0.5" max="180" step="0.5" value="10" inputmode="decimal" />
+          </label>
+          <label class="custom-time-field">Секунд за ход
+            <input id="custom-increment" type="number" min="0" max="300" step="1" value="0" inputmode="numeric" />
+          </label>
+        </div>
+
         <p class="field-label">Ваш цвет</p>
         <div class="color-options">
           <label class="color-option"><input type="radio" name="host-color" value="w" checked /><span>Белые</span></label>
@@ -140,6 +153,7 @@
         <button id="create-game" class="btn btn-accent" type="button">Создать игру</button>
 
         <div id="invite-box" hidden>
+          <p id="invite-time" class="invite-time" hidden></p>
           <p class="field-label">Ссылка для друга</p>
           <div class="copy-row">
             <input id="invite-link" class="code-field single" readonly />
@@ -197,6 +211,6 @@
   </div>
 
   <script src="js/peerjs.min.js"></script>
-  <script type="module" src="js/main.js?v=26"></script>
+  <script type="module" src="js/main.js?v=27"></script>
 </body>
 </html>

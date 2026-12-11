@@ -3,6 +3,9 @@ export function winningColor(status, turn) {
   if (status === 'checkmate') return turn === 'w' ? 'b' : 'w';
   if (status === 'resign-w') return 'b';
   if (status === 'resign-b') return 'w';
+  if (status === 'timeout-w') return 'b';
+  if (status === 'timeout-b') return 'w';
+  if (status === 'timeout-draw-w' || status === 'timeout-draw-b') return null;
   return null;
 }
 

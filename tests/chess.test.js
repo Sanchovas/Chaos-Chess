@@ -18,6 +18,8 @@ import {
   undoMove,
   agreeDraw,
   resignGame,
+  timeoutGame,
+  hasMatingMaterial,
 } from '../js/chessRules.js';
 import { makeRoomCode, parseRoomCode, parseSignalUrl, signalServerCandidates } from '../js/network.js';
 import { oppositeColor, isCurrentRematch } from '../js/rematch.js';
@@ -28,6 +30,19 @@ import {
   executePremoveChain,
   isPremoveReversal,
 } from '../js/premove.js';
+import {
+  TIME_CONTROL_GROUPS,
+  normalizeTimeControl,
+  sameTimeControl,
+  timeControlLabel,
+  createClock,
+  startClock,
+  pauseClock,
+  clockRemaining,
+  playClockMove,
+  flaggedColor,
+  formatClock,
+} from '../js/timeControl.js';
 
 // ---------- Вспомогательные функции ----------
 
@@ -327,6 +342,65 @@ test('Сдача: победа достаётся сопернику, ходы �
   assert.equal(state.status, 'resign-w');
 });
 
+test('Просрочка времени: победитель определяется по цвету проигравшего', () => {
+  resetState();
+  assert.equal(timeoutGame(state, 'w'), true);
+  assert.equal(state.status, 'timeout-w');
+  assert.equal(winningColor('timeout-w', 'w'), 'b');
+  assert.equal(makeMove(state, sq('e2'), sq('e4')), null);
+
+  resetState();
+  assert.equal(timeoutGame(state, 'x'), false);
+  assert.equal(state.status, 'playing');
+  assert.equal(timeoutGame(state, 'b'), true);
+  assert.equal(state.status, 'timeout-b');
+  assert.equal(winningColor('timeout-b', 'b'), 'w');
+});
+
+test('Таймаут: недостаточно материала у соперника — ничья', () => {
+  const drawCases = [
+    { e1: 'wK', e8: 'bK' }, // король против короля
+    { e1: 'wK', e8: 'bK', c8: 'bB' }, // король и слон
+    { e1: 'wK', e8: 'bK', b8: 'bN' }, // король и конь
+    { e1: 'wK', e8: 'bK', c8: 'bB', b1: 'wN' }, // один слон против коня
+    { e1: 'wK', e8: 'bK', c8: 'bB', g8: 'bB' }, // два слона одного цвета
+  ];
+
+  for (const pieces of drawCases) {
+    const s = makeState({ pieces });
+    assert.equal(timeoutGame(s, 'w'), true);
+    assert.equal(s.status, 'timeout-draw-w');
+    assert.equal(winningColor(s.status, s.turn), null);
+    assert.equal(hasMatingMaterial(s.board, 'b'), false);
+  }
+});
+
+test('Таймаут: материала хватает — победа соперника', () => {
+  const winCases = [
+    { e1: 'wK', e8: 'bK', a7: 'bP' }, // пешка
+    { e1: 'wK', e8: 'bK', a8: 'bR' }, // ладья
+    { e1: 'wK', e8: 'bK', d8: 'bQ' }, // ферзь
+    { e1: 'wK', e8: 'bK', c8: 'bB', b8: 'bN' }, // слон и конь
+    { e1: 'wK', e8: 'bK', b8: 'bN', g8: 'bN' }, // два коня
+    { e1: 'wK', e8: 'bK', c8: 'bB', f8: 'bB' }, // слоны разного цвета
+  ];
+
+  for (const pieces of winCases) {
+    const s = makeState({ pieces });
+    assert.equal(hasMatingMaterial(s.board, 'b'), true);
+    assert.equal(timeoutGame(s, 'w'), true);
+    assert.equal(s.status, 'timeout-w');
+    assert.equal(winningColor(s.status, s.turn), 'b');
+  }
+});
+
+test('Таймаут: просрочка чёрных тоже может дать ничью', () => {
+  const s = makeState({ pieces: { e1: 'wK', e8: 'bK', c1: 'wB' } });
+  assert.equal(timeoutGame(s, 'b'), true);
+  assert.equal(s.status, 'timeout-draw-b');
+  assert.equal(winningColor(s.status, s.turn), null);
+});
+
 test('Реванш: игроки меняются сторонами, старое сообщение игнорируется', () => {
   assert.equal(oppositeColor('w'), 'b');
   assert.equal(oppositeColor('b'), 'w');
@@ -348,6 +422,8 @@ test('Счёт партии (локальной и сетевой): победа
   assert.equal(winningColor('checkmate', 'w'), 'b');
   assert.equal(winningColor('resign-w', 'w'), 'b');
   assert.equal(winningColor('resign-b', 'b'), 'w');
+  assert.equal(winningColor('timeout-w', 'w'), 'b');
+  assert.equal(winningColor('timeout-b', 'b'), 'w');
   assert.equal(winningColor('stalemate', 'w'), null);
 
   applyGameResult(wins, sides, 'checkmate', 'b');
@@ -733,4 +809,83 @@ test('executePremoveChain: диагональный ход пешки на пу�
   assert.equal(result.played.length, 0);
   assert.equal(result.remaining.length, 0);
   assert.equal(s.board[4][4], 'wP');
+});
+
+// ---------- Контроль времени ----------
+
+test('Контроль времени: готовые категории и популярные варианты', () => {
+  assert.deepEqual(
+    TIME_CONTROL_GROUPS.map((group) => group.id),
+    ['bullet', 'blitz', 'rapid', 'classic', 'none'],
+  );
+
+  for (const group of TIME_CONTROL_GROUPS) {
+    if (group.id === 'none') {
+      assert.deepEqual(group.options, [null]);
+      continue;
+    }
+    assert.equal(group.options.length, 3);
+    assert.ok(group.options.some((option) => option.increment > 0));
+    assert.ok(group.options.every((option) => option.base > 0));
+  }
+});
+
+test('Контроль времени: нормализация, подписи и сравнение', () => {
+  assert.deepEqual(normalizeTimeControl({ base: 300, increment: 0 }), {
+    base: 300,
+    increment: 0,
+  });
+  assert.deepEqual(normalizeTimeControl({ base: 5.4, increment: 2.6 }), {
+    base: 5,
+    increment: 3,
+  });
+  assert.equal(normalizeTimeControl(null), null);
+  assert.equal(normalizeTimeControl({ base: 0, increment: 5 }), null);
+  assert.equal(normalizeTimeControl({ base: 'abc', increment: 0 }), null);
+
+  assert.equal(sameTimeControl({ base: 600, increment: 0 }, { base: 600, increment: 0 }), true);
+  assert.equal(sameTimeControl({ base: 600, increment: 0 }, { base: 600, increment: 5 }), false);
+  assert.equal(sameTimeControl(null, null), true);
+  assert.equal(sameTimeControl(null, { base: 60, increment: 0 }), false);
+
+  assert.equal(timeControlLabel({ base: 300, increment: 2 }), '5+2');
+  assert.equal(timeControlLabel({ base: 90, increment: 0 }), '1:30+0');
+  assert.equal(timeControlLabel(null), 'Без таймера');
+});
+
+test('Часы: списание времени, инкремент и передача хода', () => {
+  const clock = createClock({ base: 300, increment: 5 });
+  assert.equal(clock.remaining.w, 300000);
+  assert.equal(clock.remaining.b, 300000);
+
+  const start = 1_000_000;
+  startClock(clock, 'w', start);
+  assert.equal(clock.running, 'w');
+  assert.equal(clockRemaining(clock, 'w', start + 65000), 235000);
+  assert.equal(clockRemaining(clock, 'b', start + 65000), 300000);
+
+  playClockMove(clock, 'w', start + 65000);
+  assert.equal(clock.running, 'b');
+  assert.equal(clock.remaining.w, 240000); // 235 с + 5 с инкремента
+  assert.equal(clockRemaining(clock, 'b', start + 70000), 295000);
+
+  pauseClock(clock, start + 70000);
+  assert.equal(clock.running, null);
+  assert.equal(clock.remaining.b, 295000);
+  assert.equal(clockRemaining(clock, 'b', start + 90000), 295000);
+
+  const finished = createClock({ base: 3, increment: 0 });
+  startClock(finished, 'w', 0);
+  assert.equal(flaggedColor(finished, 2999), null);
+  assert.equal(flaggedColor(finished, 3000), 'w');
+});
+
+test('Часы: формат времени', () => {
+  assert.equal(formatClock(300000), '5:00');
+  assert.equal(formatClock(65000), '1:05');
+  assert.equal(formatClock(20000), '0:20');
+  assert.equal(formatClock(19999), '0:19.9');
+  assert.equal(formatClock(9400), '0:09.4');
+  assert.equal(formatClock(0), '0:00.0');
+  assert.equal(formatClock(3600000), '60:00');
 });
